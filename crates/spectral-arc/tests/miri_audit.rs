@@ -176,6 +176,59 @@ fn miri_full_lifecycle_multithread_atomic_overflow_and_zero_leaks() {
         assert_eq!(live_objects(), 0);
     }
 
+    // 3b. Native-only 20-bit inline counter guard saturation (`> 2^20 = 1,048,576` ops in 1 epoch)
+    #[cfg(not(miri))]
+    {
+        const OVER_20BIT: usize = (1 << 20) + 64;
+        let sat_drops = Arc::new(AtomicU64::new(0));
+        let s = SpectralArc::new(Tracked {
+            id: 777,
+            drops: Arc::clone(&sat_drops),
+        });
+        for _ in 0..OVER_20BIT {
+            let c = std::hint::black_box(s.clone());
+            assert_eq!(c.id, 777);
+            drop(c);
+        }
+        // Unbalanced > 2^20 clones retained across an epoch boundary, then dropped in a later epoch.
+        let mut retained = Vec::with_capacity(OVER_20BIT);
+        for _ in 0..OVER_20BIT {
+            retained.push(s.clone());
+        }
+        drop(s);
+        quiescent();
+        let st1 = settle_full();
+        assert_eq!(st1.residual_buckets, 0);
+        assert_eq!(
+            sat_drops.load(Ordering::SeqCst),
+            0,
+            "object must remain alive while >2^20 retained clones exist"
+        );
+        drop(retained);
+        quiescent();
+        let st2 = settle_full();
+        assert_eq!(st2.residual_buckets, 0);
+        assert_eq!(sat_drops.load(Ordering::SeqCst), 1);
+
+        // Also saturate `AtomicSpectralArc::load_owned()` past 2^20 within a single epoch.
+        let a_drops = Arc::new(AtomicU64::new(0));
+        let a = AtomicSpectralArc::from_pointee(Tracked {
+            id: 888,
+            drops: Arc::clone(&a_drops),
+        });
+        for _ in 0..OVER_20BIT {
+            let snap = std::hint::black_box(a.load_owned());
+            assert_eq!(snap.id, 888);
+            drop(snap);
+        }
+        drop(a);
+        quiescent();
+        let st3 = settle_full();
+        assert_eq!(st3.residual_buckets, 0);
+        assert_eq!(a_drops.load(Ordering::SeqCst), 1);
+        assert_eq!(live_objects(), 0);
+    }
+
     // 4. Clean teardown of static slab segments so Miri proves ZERO leaked bytes!
     // SAFETY: All spawned worker threads have been joined and `live_objects() == 0`.
     unsafe { reset_for_miri_teardown() };

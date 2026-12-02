@@ -64,13 +64,16 @@ Conventional `std::sync::Arc<T>` and `arc_swap::ArcSwap::load_full()` bounce an 
 
 | Workload | Baseline | `spectral-arc` | Speedup / Savings |
 |---|---|---:|---:|
-| **Hot-12T `clone+drop`** | `std::sync::Arc`: 15.2 Mops/s | **2,202 Mops/s** | **144.7×** |
-| **Hot-12T `load_owned()`** | `arc-swap::load_full()`: 8.50 Mops/s | **2,455 Mops/s** | **288.8×** |
-| **Active Hot-Reload (11R+1W, 100 µs swaps)** | `arc-swap::load_full()`: 8.45 Mops/s | **2,629 Mops/s** | **311.0×** |
-| **Atomic Load → 6×6 Cross-Core SPSC** | `arc-swap::load_full()`: 9.58 Mops/s | **347.7 Mops/s** | **36.3×** |
-| **Pool256K-6×6 (262K objs, 0% L0 hits)** | `L0+Deferred-FxHash`: 41.7 Mops/s · 100.4 MB · 146.8 ms settle | **158.2 Mops/s · 416 KB · 75.1 µs settle** | **3.80× throughput · 241× less RAM · 1,956× faster settle** |
-| **12T Parallel `new()` (240K objs)** | `std::sync::Arc::new()`: 110.7 M/s | **112.7 M/s** | **1.02×** (beats `std::Arc::new`!) |
-| **12-Core Zero-Copy Pub/Sub Broker** | `Arc`+`arc-swap`: 8.20 M/s · `L0+Hash`: 34.7 M/s (40 MB, 158 ms max settle) | **47.5 M msgs/s · 1.16 MB · 1.04 ms max settle** | **5.79× vs `Arc` · 34.5× less RAM & 152× lower max settle vs `L0+Hash`** |
+| **1T Uncontended `clone() + checksum() + drop()`** | `std::sync::Arc`: 3.79–3.97 ns/op | **0.93 ns/op** (`0.465 ns` per op) | **4.1×–4.3×** |
+| **1T Uncontended `load_owned() + checksum() + drop()`** | `arc-swap::load_full()`: 4.63–4.69 ns/op | **1.00–1.01 ns/op** (`0.50 ns` per op) | **4.6×** |
+| **Hot-12T `clone+drop`** | `std::sync::Arc`: 12.4–13.8 Mops/s | **5,132–6,518 Mops/s** | **413×–472×** |
+| **Hot-12T `load_owned()`** | `arc-swap::load_full()`: 8.36–8.48 Mops/s | **5,391–5,625 Mops/s** | **645×–663×** (2.2×–3.7× vs scoped `load()`) |
+| **Active Hot-Reload (11R+1W, 100 µs swaps)** | `arc-swap::load_full()`: 8.40–8.65 Mops/s | **4,980–5,904 Mops/s** | **593×–682×** |
+| **Atomic Load → 6×6 Cross-Core SPSC** | `arc-swap::load_full()`: 9.47–9.48 Mops/s | **267–398 Mops/s** | **28×–42×** |
+| **Pool64K-6×6 (65K objs)** | `L0+FxHash`: 120–145 Mops/s · 24.6 MB · 41–46 ms settle | **239–240 Mops/s · 416 KB · 92–122 µs settle** | **1.65×–2.0× · 59× less RAM · 335×–502× faster settle** |
+| **Pool256K-6×6 (262K objs, 0% L0 hits)** | `L0+FxHash`: 28.8–38.6 Mops/s · 100.4 MB · 153–221 ms settle | **124–182 Mops/s · 416 KB · 92–146 µs settle** | **4.3×–4.7× · 241× less RAM · 1,172×–2,408× faster settle** |
+| **12T Parallel `new()` (240K objs)** | `std::sync::Arc::new()`: 122–126 M/s | **106–120 M/s** | **~0.9–1.0×** (5.0×–5.8× vs sharded HashMap) |
+| **12-Core Zero-Copy Pub/Sub Broker** | `Arc`+`arc-swap`: 8.07 M/s · `L0+Hash`: 33.3–37.7 M/s (41 MB, 169–187 ms max settle) | **67.4–71.2 M msgs/s · 384 KB · 429–728 µs max settle** | **8.4×–8.8× vs `Arc` · 1.9×–2.0×, 106.7× less RAM & 257×–393× lower max settle vs `L0+Hash`** |
 
 ---
 
@@ -89,9 +92,10 @@ Conventional `std::sync::Arc<T>` and `arc_swap::ArcSwap::load_full()` bounce an 
 
 ### Real Bugs Caught & Fixed by Formal Verification
 
-Formal verification directly uncovered and eliminated **two subtle concurrency issues** before release:
+Formal verification directly uncovered and eliminated **three subtle correctness issues** before release:
 1. **Mixed-ordering Dekker barrier (caught by Loom)**: Upgraded the double-buffered epoch barrier from mixed `SeqCst`/`Release` loads to pure RC11 `Release`/`Acquire` + single `fence(Ordering::SeqCst)` per settle (faster on ARM64 and exhaustively RC11-verified).
 2. **Multi-hop `AtomicSpectralArc` cross-epoch relay UAF (caught while constructing the Lean 4 inductive invariant & independently reproduced by Veil 2.0 in 16 states!)**: Without `SeqCst` epoch sync on `swap()`, a lagging writer dropping a displaced handle in epoch `E` could cancel a prior reader's `+1` while a second reader pinned epoch `E + 1`, fooling 1-epoch quarantine. Fixed via `self.ptr.load(SeqCst)` in `load_owned()` (identical `LDAR`/`MOV` instruction — zero hot-path overhead) paired with `swap(SeqCst)` + `sync_epoch_seqcst()` on the cold writer path, establishing the C++20 total-order chain $S_{\text{ep}} <_S L_R <_S SW_W <_S L_W$.
+3. **Cold-path `&mut FastLocalCold` aliasing UB (caught by Miri Tree Borrows)**: When `FastLocalCold::l0_insert(&mut self, hot, ...)` triggered `report_net_balance(hot)`, re-deriving `&mut *hot.cold_ptr` aliased the live `&mut self` borrow. Fixed by passing `self` through `report_net_balance_with_cold(hot, cold)`.
 
 ---
 

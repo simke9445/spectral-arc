@@ -10,7 +10,7 @@
 //!   with zero atomic RMWs and zero memory fences on `clone()` and `drop()`. Transient borrows
 //!   across arbitrary CPU cores annihilate algebraically inside fixed 32 KB L1-resident thread banks.
 //! - [`AtomicSpectralArc<T>`]: 8-byte atomically swappable container providing wait-free owned
-//!   loads ([`AtomicSpectralArc::load_owned`]) at >2.4 Bops/s across 12 cores—over 280× faster
+//!   loads ([`AtomicSpectralArc::load_owned`]) at >5.3 Bops/s across 12 cores—over 640× faster
 //!   than `arc-swap::ArcSwap::load_full()`.
 //! - [`spawn_settler`] / [`settle_epoch`] / [`quiescent`] / [`quiescent_scope`]: Cooperative
 //!   epoch-reclamation controls with automatic 1-epoch quarantine.

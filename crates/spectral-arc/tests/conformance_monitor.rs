@@ -104,8 +104,10 @@ impl SpecMonitor {
     }
 
     fn on_settle_epoch(&self) -> spectral_arc::SettleStats {
-        let st = settle_epoch();
+        // Advance the monitor's logical epoch BEFORE `settle_epoch()` advances `GLOBAL_EPOCH_WORD`
+        // so threads that already acked `E + 1` during `settle_epoch()` cannot stamp `zero_epoch = E`.
         let new_ep = self.epoch.fetch_add(1, Ordering::AcqRel) + 1;
+        let st = settle_epoch();
         assert_eq!(
             st.residual_buckets, 0,
             "CONFORMANCE VIOLATION (A2): non-zero residual buckets during settlement"

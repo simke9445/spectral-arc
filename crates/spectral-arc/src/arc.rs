@@ -1,6 +1,6 @@
 //! [`SpectralArc<T>`]: 8-byte zero-atomic, constant-L1-space concurrent smart pointer.
 
-use crate::epoch::get_fast_local;
+use crate::epoch::{self, BoxMeta};
 use std::borrow::Borrow;
 use std::cmp::Ordering as CmpOrdering;
 use std::fmt;
@@ -10,9 +10,14 @@ use std::ops::Deref;
 use std::ptr::NonNull;
 use std::sync::atomic::Ordering;
 
+/// Heap allocation header holding precomputed $\mathbb{F}_{2^{31}-1}$ Newton power sums
+/// and pre-shifted bipartite bucket byte offsets directly ahead of `T`.
+///
+/// Precomputing `meta` once in [`SpectralArc::new`] removes all hashing, modular squaring/cubing,
+/// and GPR→SIMD cross-domain moves from the Mode 1 `clone()` / `drop()` / `load_owned()` hot paths.
 #[repr(C)]
 pub(crate) struct ArcBox<T> {
-    pub(crate) id: u32,
+    pub(crate) meta: BoxMeta,
     pub(crate) data: T,
 }
 
@@ -41,10 +46,9 @@ impl<T> SpectralArc<T> {
     /// Allocates a new `SpectralArc<T>` using a lock-free thread-local bump/recycle slab ID.
     #[inline]
     pub fn new(data: T) -> Self {
-        // SAFETY: `get_fast_local()` always returns a valid pointer owned by the current thread.
-        let local = unsafe { &mut *get_fast_local() };
-        let (id, slot_ptr) = local.alloc_id_and_slot();
-        let raw = Box::into_raw(Box::new(ArcBox { id, data }));
+        let (id, slot_ptr) = epoch::alloc_id_and_slot();
+        let meta = epoch::precompute_box_meta(id);
+        let raw = Box::into_raw(Box::new(ArcBox { meta, data }));
         // SAFETY: `slot_ptr` is exclusively reserved by `id` until `alive.store(true, Release)`.
         unsafe {
             let slot = &*slot_ptr;
@@ -76,7 +80,7 @@ impl<T> SpectralArc<T> {
     #[inline(always)]
     pub fn id(&self) -> u32 {
         // SAFETY: `self.ptr` is valid for the lifetime of this `SpectralArc`.
-        unsafe { (*self.ptr.as_ptr()).id }
+        unsafe { (*self.ptr.as_ptr()).meta.powers[1] }
     }
 
     /// Returns `true` if two `SpectralArc`s point to the exact same heap allocation.
@@ -106,9 +110,9 @@ impl<T> Deref for SpectralArc<T> {
 impl<T> Clone for SpectralArc<T> {
     #[inline(always)]
     fn clone(&self) -> Self {
-        let id = self.id();
-        // SAFETY: `get_fast_local()` returns the current thread's exclusively owned `FastLocal`.
-        unsafe { (*get_fast_local()).record_unit::<true>(id) };
+        // SAFETY: `meta` is the first field (`#[repr(C)]`, offset 0) of a live `ArcBox<T>`.
+        let meta_ptr = self.ptr.as_ptr().cast::<BoxMeta>();
+        epoch::record_unit_fast::<true>(meta_ptr);
         Self {
             ptr: self.ptr,
             _marker: PhantomData,
@@ -119,9 +123,9 @@ impl<T> Clone for SpectralArc<T> {
 impl<T> Drop for SpectralArc<T> {
     #[inline(always)]
     fn drop(&mut self) {
-        let id = self.id();
-        // SAFETY: `get_fast_local()` returns the current thread's exclusively owned `FastLocal`.
-        unsafe { (*get_fast_local()).record_unit::<false>(id) };
+        // SAFETY: `meta` is the first field (`#[repr(C)]`, offset 0) of a live `ArcBox<T>`.
+        let meta_ptr = self.ptr.as_ptr().cast::<BoxMeta>();
+        epoch::record_unit_fast::<false>(meta_ptr);
     }
 }
 

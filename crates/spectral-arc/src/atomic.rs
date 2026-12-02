@@ -1,7 +1,7 @@
 //! [`AtomicSpectralArc<T>`]: wait-free owned atomic pointer loading with zero atomic RMWs.
 
 use crate::arc::{ArcBox, SpectralArc};
-use crate::epoch::get_fast_local;
+use crate::epoch;
 use std::fmt;
 use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
@@ -47,13 +47,8 @@ impl<T> AtomicSpectralArc<T> {
     /// both 1-hop and multi-hop cross-epoch quarantine relay races.
     #[inline(always)]
     pub fn load_owned(&self) -> SpectralArc<T> {
-        // SAFETY: `get_fast_local()` returns the current thread's exclusively owned `FastLocal`.
-        let local = unsafe { &mut *get_fast_local() };
-        local.ensure_synced_epoch();
-        let raw = self.ptr.load(Ordering::SeqCst);
-        // SAFETY: `raw` is non-null and protected by our active epoch pin + C++20 SeqCst swap sync.
-        let id = unsafe { (*raw).id };
-        local.record_unit_already_synced::<true>(id);
+        // SAFETY: `ArcBox<T>` is `#[repr(C)]` with `meta: BoxMeta` at offset 0.
+        let raw = unsafe { epoch::atomic_load_owned_fast(&self.ptr) };
         // SAFETY: `raw` is a live non-null `ArcBox<T>` and `+1` was just recorded in epoch `E`.
         unsafe { SpectralArc::from_raw_box(raw) }
     }
@@ -63,10 +58,9 @@ impl<T> AtomicSpectralArc<T> {
     pub fn swap(&self, new_arc: SpectralArc<T>) -> SpectralArc<T> {
         let md = ManuallyDrop::new(new_arc);
         let old = self.ptr.swap(md.ptr.as_ptr(), Ordering::SeqCst);
-        // SAFETY: `get_fast_local()` returns the current thread's exclusively owned `FastLocal`.
         // Sync epoch with `SeqCst` after `swap(SeqCst)` so `old` cannot be dropped in an epoch
         // earlier than any concurrent `load_owned()` that observed `old`.
-        unsafe { (*get_fast_local()).sync_epoch_seqcst() };
+        epoch::sync_epoch_seqcst();
         // SAFETY: `self.ptr` always holds a valid owned non-null `ArcBox<T>`.
         unsafe { SpectralArc::from_raw_box(old) }
     }

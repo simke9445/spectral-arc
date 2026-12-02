@@ -1,13 +1,16 @@
-//! Lock-free double-buffered Dekker epoch engine with 3-mode `const`-TLS hot paths
-//! (L0 direct-mapped filter → pure L1 single-register SIMD $\mathbb{F}_{2^{31}-1}$ sketch →
-//! Bit-63 net-balance overflow guard) and 1-epoch quarantine reclamation.
+//! Lock-free double-buffered RC11 Dekker epoch engine with inline `const`-TLS hot paths:
+//! - Mode 0: Inline 1-entry split-counter front cache (`last_clones` / `last_drops`, breaking
+//!   store-to-load forwarding chains between `clone()` and `drop()`) backed by a 64-entry L0 filter
+//! - Mode 1: Pure L1 16-byte single-register SIMD $\mathbb{F}_{2^{31}-1}$ sketch with precomputed
+//!   `BoxMeta` (zero hashing, zero squaring/cubing, zero GPR→SIMD moves on the hot path)
+//! - Mode 2: Bit-63 net-balance overflow guard into exact compact open-addressed delta maps
 
 use crate::field31::{self, Bucket31, Q31};
 use crate::slab::{
     self, ID_BATCH_SIZE, MetaSegment, MetaSlot, NEXT_ID_BLOCK, SEG_BITS, SEG_MASK, SEGMENTS,
 };
 use std::cell::{Cell, UnsafeCell};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -28,12 +31,41 @@ pub const BUCKET_COUNT: usize = 64;
 const HALF_BUCKETS: usize = BUCKET_COUNT / 2;
 const HALF_MASK: usize = HALF_BUCKETS - 1;
 
-/// Bit 63 of `GLOBAL_EPOCH_WORD` signals Overflow Guard Mode with zero extra hot-path loads.
+/// Packed 64-bit epoch word layout (enabling single-branch check + increment on `clone()` / `drop()`):
+/// - Bits `0..=19` (20 bits): inline front-cache counter (`0..=1,048,575`, always `0` in `GLOBAL_EPOCH_WORD`)
+/// - Bit `20` (1 bit): counter overflow guard bit (always `0` in stored words; `cnt + 1` sets bit 20
+///   when `cnt == 1,048,575`, forcing a clean L0 flush without ever carrying into bit 21)
+/// - Bits `21..=59` (39 bits): monotonic epoch number (549.7 billion epochs = >17,400 years at 1 ms/epoch)
+/// - Bit `60` (1 bit): `QUIESCENT_BIT` (local only, never set in `GLOBAL_EPOCH_WORD`)
+/// - Bit `61` (1 bit): `OVERFLOW_LOCAL_BIT` (local Mode 2 only, never set in `GLOBAL_EPOCH_WORD`)
+/// - Bit `62` (1 bit): `STREAM_L1_BIT` (local Mode 1 only, never set in `GLOBAL_EPOCH_WORD`)
+/// - Bit `63` (1 bit): `OVERFLOW_MODE_BIT` (global Mode 2 signal in `GLOBAL_EPOCH_WORD`)
+const EPOCH_SHIFT: u32 = 21;
+const CNT_GUARD_BIT: u64 = 1u64 << 20;
+const CNT_MASK: u64 = CNT_GUARD_BIT - 1;
 const OVERFLOW_MODE_BIT: u64 = 1u64 << 63;
-const EPOCH_MASK: u64 = !OVERFLOW_MODE_BIT;
+const STREAM_L1_BIT: u64 = 1u64 << 62;
+const OVERFLOW_LOCAL_BIT: u64 = 1u64 << 61;
+const QUIESCENT_BIT: u64 = 1u64 << 60;
+const EPOCH_BITS_MASK: u64 = ((1u64 << 39) - 1) << EPOCH_SHIFT;
+
+/// Sentinel words (high flag bits set, low 21 bits zero -> `word + 1` never wraps or matches any global word).
+const SENTINEL_UNINIT: u64 = STREAM_L1_BIT | OVERFLOW_LOCAL_BIT;
+const SENTINEL_QUIESCENT: u64 = STREAM_L1_BIT | OVERFLOW_LOCAL_BIT | QUIESCENT_BIT;
+
+#[inline(always)]
+const fn decode_epoch(word: u64) -> u64 {
+    (word & EPOCH_BITS_MASK) >> EPOCH_SHIFT
+}
+
+#[inline(always)]
+const fn encode_epoch(epoch: u64) -> u64 {
+    debug_assert!(epoch < (1u64 << 39));
+    epoch << EPOCH_SHIFT
+}
 
 #[cfg(not(miri))]
-const REPORT_STRIDE: i32 = 160;
+const REPORT_STRIDE: i32 = 128;
 #[cfg(not(miri))]
 const NET_OVERFLOW_THRESHOLD: u64 = 1280;
 
@@ -41,6 +73,9 @@ const NET_OVERFLOW_THRESHOLD: u64 = 1280;
 const REPORT_STRIDE: i32 = 8;
 #[cfg(miri)]
 const NET_OVERFLOW_THRESHOLD: u64 = 40;
+
+const BIASED_NET_ZERO: u32 = REPORT_STRIDE as u32;
+const BIASED_NET_OOB_MASK: u32 = !((REPORT_STRIDE as u32) * 2 - 1);
 
 #[repr(align(128))]
 struct PaddedAtomicU64(AtomicU64);
@@ -50,6 +85,33 @@ struct PaddedAtomicI64(AtomicI64);
 
 static GLOBAL_EPOCH_WORD: PaddedAtomicU64 = PaddedAtomicU64(AtomicU64::new(0));
 static GLOBAL_NET_BALANCE: PaddedAtomicI64 = PaddedAtomicI64(AtomicI64::new(0));
+
+/// Precomputed per-object $\mathbb{F}_{2^{31}-1}$ Newton power sums and pre-shifted bipartite
+/// bucket byte offsets.
+///
+/// Stored inline at offset 0 of `ArcBox<T>` (`#[repr(C)]`).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct BoxMeta {
+    /// `[1, id, id^2 mod Q31, id^3 mod Q31]`, each `<= Q31` (`powers[1] == id`).
+    pub(crate) powers: [u32; 4],
+    /// Left bipartite bucket byte offset (`h1 * 16`, in `[0, BUCKET_COUNT * 8)`).
+    pub(crate) h1_off: u32,
+    /// Right bipartite bucket byte offset (`h2 * 16`, in `[BUCKET_COUNT * 8, BUCKET_COUNT * 16)`).
+    pub(crate) h2_off: u32,
+}
+
+#[inline(always)]
+pub(crate) fn precompute_box_meta(id: u32) -> BoxMeta {
+    let powers = field31::clone_powers(id);
+    let (h1, h2) = field31::bipartite_hashes(id, HALF_MASK, HALF_BUCKETS);
+    const STRIDE: usize = core::mem::size_of::<Bucket31>();
+    BoxMeta {
+        powers,
+        h1_off: (h1 * STRIDE) as u32,
+        h2_off: (h2 * STRIDE) as u32,
+    }
+}
 
 #[derive(Clone, Copy, Default)]
 #[repr(C)]
@@ -141,7 +203,7 @@ impl FastDeltaMap31 {
     }
 }
 
-#[repr(align(128))]
+#[repr(C, align(128))]
 struct SpectralBank {
     buckets: [Bucket31; BUCKET_COUNT],
     sketch_dirty: bool,
@@ -159,10 +221,77 @@ impl Default for SpectralBank {
 }
 
 impl SpectralBank {
+    /// Adds precomputed `[1, id, id^2, id^3]` (or its negation `Q31 - powers` on drop) directly
+    /// into buckets `h1` and `h2` using a single-register 128-bit SIMD fold with parallel disjoint
+    /// bucket loads, pre-shifted byte offsets, zero hashing, and zero modular multiplies.
+    #[inline(always)]
+    unsafe fn add_precomputed<const IS_CLONE: bool>(
+        buckets_ptr: *mut Bucket31,
+        meta: &BoxMeta,
+    ) {
+        let off1 = meta.h1_off as usize;
+        let off2 = meta.h2_off as usize;
+        debug_assert_ne!(off1, off2);
+
+        #[cfg(all(target_arch = "aarch64", not(miri)))]
+        // SAFETY: `buckets_ptr` points to `[Bucket31; BUCKET_COUNT]`; `off1` is in the left half
+        // and `off2` is in the right half, so `b1` and `b2` are strictly disjoint and 16-byte aligned.
+        unsafe {
+            use core::arch::aarch64::*;
+            let base = buckets_ptr.cast::<u8>();
+            let b1 = base.add(off1).cast::<u32>();
+            let b2 = base.add(off2).cast::<u32>();
+
+            let q = vdupq_n_u32(Q31);
+            let p = vld1q_u32(meta.powers.as_ptr());
+            let v = if IS_CLONE { p } else { vsubq_u32(q, p) };
+
+            // Load both strictly-disjoint bipartite buckets in parallel before either store.
+            let cur1 = vld1q_u32(b1);
+            let cur2 = vld1q_u32(b2);
+            let s1 = vaddq_u32(cur1, v);
+            let s2 = vaddq_u32(cur2, v);
+            vst1q_u32(b1, vsraq_n_u32(vandq_u32(s1, q), s1, 31));
+            vst1q_u32(b2, vsraq_n_u32(vandq_u32(s2, q), s2, 31));
+        }
+        #[cfg(all(target_arch = "x86_64", not(miri)))]
+        // SAFETY: SSE2 is guaranteed on x86_64; `b1` and `b2` are strictly disjoint and 16-byte aligned.
+        unsafe {
+            use core::arch::x86_64::*;
+            let base = buckets_ptr.cast::<u8>();
+            let b1 = base.add(off1).cast::<__m128i>();
+            let b2 = base.add(off2).cast::<__m128i>();
+
+            let q = _mm_set1_epi32(Q31 as i32);
+            let p = _mm_loadu_si128(meta.powers.as_ptr().cast::<__m128i>());
+            let v = if IS_CLONE { p } else { _mm_sub_epi32(q, p) };
+
+            let cur1 = _mm_load_si128(b1);
+            let cur2 = _mm_load_si128(b2);
+            let s1 = _mm_add_epi32(cur1, v);
+            let s2 = _mm_add_epi32(cur2, v);
+            _mm_store_si128(b1, _mm_add_epi32(_mm_and_si128(s1, q), _mm_srli_epi32(s1, 31)));
+            _mm_store_si128(b2, _mm_add_epi32(_mm_and_si128(s2, q), _mm_srli_epi32(s2, 31)));
+        }
+        #[cfg(any(miri, not(any(target_arch = "aarch64", target_arch = "x86_64"))))]
+        // SAFETY: `off1` and `off2` are valid byte offsets into `[Bucket31; BUCKET_COUNT]`.
+        unsafe {
+            let p = meta.powers;
+            let vals = if IS_CLONE {
+                p
+            } else {
+                [Q31 - p[0], Q31 - p[1], Q31 - p[2], Q31 - p[3]]
+            };
+            let base = buckets_ptr.cast::<u8>();
+            (*base.add(off1).cast::<Bucket31>()).add_powers_scalar(vals);
+            (*base.add(off2).cast::<Bucket31>()).add_powers_scalar(vals);
+        }
+    }
+
     #[inline(always)]
     fn add_pair(&mut self, h1: usize, h2: usize, vals: [u32; 4]) {
         #[cfg(all(target_arch = "aarch64", not(miri)))]
-        // SAFETY: `h1, h2 < BUCKET_COUNT` (from `bipartite_hashes`), each bucket is 16-byte aligned.
+        // SAFETY: `h1, h2 < BUCKET_COUNT`, each bucket is 16-byte aligned.
         unsafe {
             use core::arch::aarch64::*;
             let q = vdupq_n_u32(Q31);
@@ -177,7 +306,7 @@ impl SpectralBank {
             vst1q_u32(b2, vsraq_n_u32(vandq_u32(s2, q), s2, 31));
         }
         #[cfg(all(target_arch = "x86_64", not(miri)))]
-        // SAFETY: SSE2 is guaranteed on x86_64; `h1, h2 < BUCKET_COUNT`, buckets are 16-byte aligned.
+        // SAFETY: SSE2 is guaranteed on x86_64; `h1, h2 < BUCKET_COUNT`, 16-byte aligned.
         unsafe {
             use core::arch::x86_64::*;
             let q = _mm_set1_epi32(Q31 as i32);
@@ -197,17 +326,6 @@ impl SpectralBank {
             self.buckets.get_unchecked_mut(h1).add_powers_scalar(vals);
             self.buckets.get_unchecked_mut(h2).add_powers_scalar(vals);
         }
-    }
-
-    #[inline(always)]
-    fn insert_unit_sketch<const IS_CLONE: bool>(&mut self, id: u32) {
-        let (h1, h2) = field31::bipartite_hashes(id, HALF_MASK, HALF_BUCKETS);
-        let powers = if IS_CLONE {
-            field31::clone_powers(id)
-        } else {
-            field31::drop_powers(id)
-        };
-        self.add_pair(h1, h2, powers);
     }
 
     #[inline(always)]
@@ -234,8 +352,8 @@ struct ThreadSlot {
     retired: AtomicBool,
 }
 
-// SAFETY: `banks[closed_epoch & 1]` is accessed by the settler ONLY after establishing a
-// Release/Acquire (or Dekker SeqCst) Happens-Before edge ensuring the owning worker thread
+// SAFETY: `banks[closed_epoch & 1]` is accessed by the settler ONLY after establishing an RC11
+// Dekker `fence(SeqCst)` + Release/Acquire Happens-Before edge ensuring the owning worker thread
 // has switched to the opposite bank (or become quiescent/retired).
 unsafe impl Sync for ThreadSlot {}
 
@@ -286,19 +404,75 @@ pub fn domain() -> &'static Domain {
     })
 }
 
-const MODE_L0: u8 = 0;
-const MODE_STREAM_L1: u8 = 1;
-const MODE_OVERFLOW: u8 = 2;
+/// Inline 48-byte `const`-TLS hot header (NO `Drop`, NO null check, NO `Box` indirection!).
+///
+/// Fits in a single 64-byte cache line. `clone_word` (offset 0), `drop_word` (offset 16), and
+/// `last_ptr` (offset 32) are deliberately non-adjacent so ARM64 emits exact-width 8-byte `ldr`/`str`
+/// pairs (4-cycle fast store-to-load forwarding) instead of 16-byte `ldp` overlapping an 8-byte `str`
+/// (which triggers a ~4-cycle partial-forwarding stall on Apple Silicon).
+#[repr(C, align(64))]
+struct HotTls {
+    clone_word: u64,
+    last_id: u32,
+    biased_net: u32,
+    drop_word: u64,
+    active_buckets_ptr: *mut Bucket31,
+    last_ptr: usize,
+    cold_ptr: *mut FastLocalCold,
+}
 
+impl HotTls {
+    const UNINIT: Self = Self {
+        clone_word: SENTINEL_UNINIT,
+        last_id: 0,
+        biased_net: BIASED_NET_ZERO,
+        drop_word: SENTINEL_UNINIT,
+        active_buckets_ptr: core::ptr::null_mut(),
+        last_ptr: 0,
+        cold_ptr: core::ptr::null_mut(),
+    };
+
+    #[inline(always)]
+    fn set_epoch_words(&mut self, word: u64) {
+        self.clone_word = word;
+        self.drop_word = word;
+    }
+
+    #[inline(always)]
+    fn is_quiescent(&self) -> bool {
+        (self.clone_word & QUIESCENT_BIT) != 0
+    }
+
+    #[inline(always)]
+    fn is_overflow_mode(&self) -> bool {
+        (self.clone_word & OVERFLOW_LOCAL_BIT) != 0
+    }
+
+    #[inline(always)]
+    fn is_stream_mode(&self) -> bool {
+        (self.clone_word & STREAM_L1_BIT) != 0
+    }
+
+    /// Flushes and clears the 1-entry pointer-keyed front cache (never dereferences `last_ptr`).
+    #[inline(always)]
+    fn take_last_delta(&mut self) -> (u32, i32) {
+        let id = self.last_id;
+        let clones = (self.clone_word & CNT_MASK) as i32;
+        let drops = (self.drop_word & CNT_MASK) as i32;
+        self.clone_word &= !CNT_MASK;
+        self.drop_word &= !CNT_MASK;
+        self.last_ptr = 0;
+        self.last_id = 0;
+        (id, clones - drops)
+    }
+}
+
+/// Cold per-thread state (64-entry L0 table, slab ID allocator, `ThreadSlot` handle).
 #[repr(C, align(128))]
-pub(crate) struct FastLocal {
-    local_epoch_word: u64,
+struct FastLocalCold {
     active_bank_ptr: *mut SpectralBank,
     slot_ptr: *const ThreadSlot,
-    unreported_net: i32,
     miss_streak: u16,
-    mode: u8,
-    quiescent: bool,
     id_cursor: u32,
     id_limit: u32,
     cached_seg_ptr: *const MetaSegment,
@@ -307,16 +481,16 @@ pub(crate) struct FastLocal {
     slot: Arc<ThreadSlot>,
 }
 
-impl FastLocal {
-    fn new_boxed() -> Box<Self> {
+impl FastLocalCold {
+    fn new_boxed() -> (Box<Self>, u64, *mut Bucket31) {
         let dom = domain();
         let mut guard = dom.slots.lock().unwrap();
         let cur_word = GLOBAL_EPOCH_WORD.0.load(Ordering::SeqCst);
-        let cur_epoch = cur_word & EPOCH_MASK;
-        let mode = if (cur_word & OVERFLOW_MODE_BIT) != 0 {
-            MODE_OVERFLOW
+        let cur_epoch = decode_epoch(cur_word);
+        let local_word = if (cur_word & OVERFLOW_MODE_BIT) != 0 {
+            cur_word | OVERFLOW_LOCAL_BIT
         } else {
-            MODE_L0
+            cur_word
         };
         let slot = Arc::new(ThreadSlot {
             banks: [
@@ -329,27 +503,32 @@ impl FastLocal {
         });
         let slot_ptr = Arc::as_ptr(&slot);
         let bank_ptr = slot.banks[(cur_epoch & 1) as usize].get();
+        // SAFETY: `buckets` is the first field (`#[repr(C)]`) of `SpectralBank`; taking
+        // `addr_of_mut!((*bank_ptr).buckets)` preserves full array provenance under Tree Borrows.
+        let buckets_ptr = unsafe { core::ptr::addr_of_mut!((*bank_ptr).buckets).cast::<Bucket31>() };
         guard.push(Arc::clone(&slot));
         drop(guard);
-        Box::new(Self {
-            local_epoch_word: cur_word,
+        let cold = Box::new(Self {
             active_bank_ptr: bank_ptr,
             slot_ptr,
-            unreported_net: 0,
             miss_streak: 0,
-            mode,
-            quiescent: false,
             id_cursor: 0,
             id_limit: 0,
             cached_seg_ptr: core::ptr::null(),
             l0: [L0Entry::default(); L0_SIZE],
             recycled_ids: Vec::new(),
             slot,
-        })
+        });
+        (cold, local_word, buckets_ptr)
     }
 
     #[inline(always)]
-    pub(crate) fn alloc_id_and_slot(&mut self) -> (u32, *const MetaSlot) {
+    const fn l0_index(id: u32) -> usize {
+        ((id ^ (id >> 6)) as usize) & L0_MASK
+    }
+
+    #[inline(always)]
+    fn alloc_id_and_slot(&mut self) -> (u32, *const MetaSlot) {
         if self.id_cursor < self.id_limit {
             let id = self.id_cursor;
             self.id_cursor = id + 1;
@@ -392,137 +571,6 @@ impl FastLocal {
         (start, slot)
     }
 
-    #[inline(always)]
-    const fn l0_index(id: u32) -> usize {
-        ((id ^ (id >> 6)) as usize) & L0_MASK
-    }
-
-    /// Forces a `SeqCst` load of `GLOBAL_EPOCH_WORD` and synchronizes this thread to the
-    /// observed epoch.
-    ///
-    /// Called on the cold `AtomicSpectralArc::swap()` path immediately after `ptr.swap(SeqCst)`
-    /// to establish the C++20 `[atomics.order]` total-order chain:
-    /// `S_ep (Settler) <_hb L_R (load_owned SeqCst) <_fr SW_W (swap SeqCst) <_sb L_W (this load)`,
-    /// guaranteeing `L_W >= E_reader` so the displaced handle cannot be dropped in an epoch
-    /// earlier than any concurrent `load_owned()`.
-    #[inline]
-    pub(crate) fn sync_epoch_seqcst(&mut self) {
-        let g = GLOBAL_EPOCH_WORD.0.load(Ordering::SeqCst);
-        if g != self.local_epoch_word {
-            self.sync_epoch_or_mode();
-        }
-    }
-
-    /// Ensures this thread is active and synchronized with `GLOBAL_EPOCH_WORD`.
-    #[inline(always)]
-    pub(crate) fn ensure_synced_epoch(&mut self) {
-        let g = GLOBAL_EPOCH_WORD.0.load(Ordering::Relaxed);
-        if g != self.local_epoch_word {
-            self.sync_epoch_or_mode();
-        }
-    }
-
-    /// Records a `+1` or `-1` delta into the thread's current epoch bank without re-syncing.
-    #[inline(always)]
-    pub(crate) fn record_unit_already_synced<const IS_CLONE: bool>(&mut self, id: u32) {
-        if self.mode == MODE_L0 {
-            let idx = Self::l0_index(id);
-            // SAFETY: `idx < L0_SIZE`.
-            let entry = unsafe { self.l0.get_unchecked_mut(idx) };
-            if entry.id == id {
-                entry.delta += if IS_CLONE { 1 } else { -1 };
-                return;
-            }
-            self.l0_miss(idx, id, IS_CLONE);
-        } else if self.mode == MODE_STREAM_L1 {
-            // SAFETY: `active_bank_ptr` is exclusively owned by this thread during its active epoch.
-            unsafe {
-                (*self.active_bank_ptr).insert_unit_sketch::<IS_CLONE>(id);
-            }
-            self.unreported_net += if IS_CLONE { 1 } else { -1 };
-            if (self.unreported_net + REPORT_STRIDE) as u32 >= (REPORT_STRIDE * 2) as u32 {
-                self.report_net_balance();
-            }
-        } else {
-            self.record_overflow_cold(id, IS_CLONE);
-        }
-    }
-
-    #[inline(always)]
-    pub(crate) fn record_unit<const IS_CLONE: bool>(&mut self, id: u32) {
-        self.ensure_synced_epoch();
-        self.record_unit_already_synced::<IS_CLONE>(id);
-    }
-
-    #[inline(never)]
-    fn l0_miss(&mut self, idx: usize, id: u32, is_clone: bool) {
-        let delta = if is_clone { 1 } else { -1 };
-        // SAFETY: `idx < L0_SIZE`.
-        let entry = unsafe { self.l0.get_unchecked_mut(idx) };
-        let ev_id = entry.id;
-        let ev_delta = entry.delta;
-        entry.id = id;
-        entry.delta = delta;
-
-        if ev_delta != 0 {
-            self.miss_streak = self.miss_streak.saturating_add(1);
-            // SAFETY: `active_bank_ptr` is exclusively owned by this thread during this epoch.
-            unsafe {
-                (*self.active_bank_ptr).insert_delta_sketch(ev_id, ev_delta);
-            }
-            self.unreported_net = self.unreported_net.saturating_add(ev_delta);
-            if self.unreported_net.abs() >= REPORT_STRIDE {
-                self.report_net_balance();
-                if self.mode != MODE_L0 {
-                    return;
-                }
-            }
-            if self.miss_streak >= 32 {
-                let flushed_net = self.flush_l0_to_sketch();
-                self.unreported_net = self.unreported_net.saturating_add(flushed_net);
-                // SAFETY: `active_bank_ptr` is exclusively owned by this thread.
-                unsafe {
-                    (*self.active_bank_ptr).sketch_dirty = true;
-                }
-                self.mode = MODE_STREAM_L1;
-                if self.unreported_net.abs() >= REPORT_STRIDE {
-                    self.report_net_balance();
-                }
-            }
-        }
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn report_net_balance(&mut self) {
-        let d = i64::from(self.unreported_net);
-        self.unreported_net = 0;
-        let prev = GLOBAL_NET_BALANCE.0.fetch_add(d, Ordering::Relaxed);
-        if (prev + d).unsigned_abs() >= NET_OVERFLOW_THRESHOLD {
-            let cur = GLOBAL_EPOCH_WORD
-                .0
-                .fetch_or(OVERFLOW_MODE_BIT, Ordering::Release);
-            let cur_epoch = cur & EPOCH_MASK;
-            let my_epoch = self.local_epoch_word & EPOCH_MASK;
-            if cur_epoch == my_epoch {
-                self.flush_l0_to_overflow();
-                self.local_epoch_word = cur | OVERFLOW_MODE_BIT;
-                self.mode = MODE_OVERFLOW;
-            }
-        }
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn record_overflow_cold(&mut self, id: u32, is_clone: bool) {
-        // SAFETY: `active_bank_ptr` is exclusively owned by this thread.
-        unsafe {
-            (*self.active_bank_ptr)
-                .overflow_map
-                .add(id, if is_clone { 1 } else { -1 });
-        }
-    }
-
     fn flush_l0_to_sketch(&mut self) -> i32 {
         // SAFETY: `active_bank_ptr` is exclusively owned by this thread until ack/quiescent.
         let bank = unsafe { &mut *self.active_bank_ptr };
@@ -550,119 +598,501 @@ impl FastLocal {
         }
     }
 
-    #[cold]
-    #[inline(never)]
-    fn sync_epoch_or_mode(&mut self) {
-        let g = GLOBAL_EPOCH_WORD.0.load(Ordering::Acquire);
-        let g_epoch = g & EPOCH_MASK;
-        let my_epoch = self.local_epoch_word & EPOCH_MASK;
-
-        if !self.quiescent && g_epoch == my_epoch && (g & OVERFLOW_MODE_BIT) != 0 {
-            self.flush_l0_to_overflow();
-            self.local_epoch_word = g;
-            self.mode = MODE_OVERFLOW;
+    /// Inserts an arbitrary `(id, delta)` pair into L0 (handling eviction to sketch if needed).
+    fn l0_insert(&mut self, hot: &mut HotTls, id: u32, delta: i32) {
+        if id == 0 || delta == 0 {
             return;
         }
+        let idx = Self::l0_index(id);
+        // SAFETY: `idx < L0_SIZE`.
+        let entry = unsafe { self.l0.get_unchecked_mut(idx) };
+        if entry.id == id {
+            entry.delta += delta;
+            return;
+        }
+        let ev_id = entry.id;
+        let ev_delta = entry.delta;
+        entry.id = id;
+        entry.delta = delta;
 
-        if !self.quiescent {
-            if self.mode == MODE_OVERFLOW {
-                self.flush_l0_to_overflow();
-            } else {
-                let _ = self.flush_l0_to_sketch();
+        if ev_delta != 0 {
+            self.miss_streak = self.miss_streak.saturating_add(1);
+            // SAFETY: `active_bank_ptr` is exclusively owned by this thread during this epoch.
+            unsafe {
+                (*self.active_bank_ptr).insert_delta_sketch(ev_id, ev_delta);
             }
-        }
-        // SAFETY: `slot_ptr` is kept alive by `self.slot`. RC11 Dekker `fence(SeqCst)` pairs with
-        // settler's `GLOBAL_EPOCH_WORD.store(Release)` + `fence(SeqCst)` + `slot.active.load(Acquire)`.
-        unsafe {
-            (*self.slot_ptr).active.store(true, Ordering::Release);
-            core::sync::atomic::fence(Ordering::SeqCst);
-            let g2 = GLOBAL_EPOCH_WORD.0.load(Ordering::Acquire);
-            let ep2 = g2 & EPOCH_MASK;
-            self.quiescent = false;
-            self.local_epoch_word = g2;
-            self.active_bank_ptr = (*self.slot_ptr).banks[(ep2 & 1) as usize].get();
-            self.unreported_net = 0;
-            self.miss_streak = 0;
-            self.mode = if (g2 & OVERFLOW_MODE_BIT) != 0 {
-                MODE_OVERFLOW
-            } else {
-                MODE_L0
-            };
-            (*self.slot_ptr).ack_epoch.store(ep2, Ordering::Release);
-        }
-    }
-
-    fn set_quiescent(&mut self) {
-        if !self.quiescent {
-            if self.mode == MODE_OVERFLOW {
-                self.flush_l0_to_overflow();
-            } else {
-                let _ = self.flush_l0_to_sketch();
+            let next_net = hot.biased_net.wrapping_add_signed(ev_delta);
+            hot.biased_net = next_net;
+            if (next_net & BIASED_NET_OOB_MASK) != 0 {
+                report_net_balance_with_cold(hot, self);
+                if (hot.clone_word & (STREAM_L1_BIT | OVERFLOW_LOCAL_BIT)) != 0 {
+                    return;
+                }
             }
-        }
-        let g = GLOBAL_EPOCH_WORD.0.load(Ordering::Acquire) & EPOCH_MASK;
-        self.quiescent = true;
-        self.local_epoch_word = u64::MAX;
-        // SAFETY: `slot_ptr` is kept alive by `self.slot`.
-        unsafe {
-            (*self.slot_ptr).ack_epoch.store(g, Ordering::Release);
-            (*self.slot_ptr).active.store(false, Ordering::Release);
+            if self.miss_streak >= 32 {
+                let flushed_net = self.flush_l0_to_sketch();
+                let next_net = hot.biased_net.wrapping_add_signed(flushed_net);
+                hot.biased_net = next_net;
+                // SAFETY: `active_bank_ptr` is exclusively owned by this thread.
+                unsafe {
+                    (*self.active_bank_ptr).sketch_dirty = true;
+                }
+                let base_word = (hot.clone_word & !CNT_MASK) | STREAM_L1_BIT;
+                hot.set_epoch_words(base_word);
+                if (next_net & BIASED_NET_OOB_MASK) != 0 {
+                    report_net_balance_with_cold(hot, self);
+                }
+            }
         }
     }
 }
 
-struct TlsGuard(Cell<*mut FastLocal>);
+struct TlsGuard(Cell<*mut FastLocalCold>);
 
 impl Drop for TlsGuard {
     fn drop(&mut self) {
         let ptr = self.0.get();
         if !ptr.is_null() {
-            // SAFETY: `ptr` was created by `Box::into_raw` in `init_fast_local` and owned by TLS.
-            let mut local = unsafe { Box::from_raw(ptr) };
-            if !local.quiescent {
-                if local.mode == MODE_OVERFLOW {
-                    local.flush_l0_to_overflow();
+            // SAFETY: `ptr` was created by `Box::into_raw` in `init_cold` and owned by TLS.
+            let mut cold = unsafe { Box::from_raw(ptr) };
+            let _ = HOT_TLS.try_with(|c| {
+                // SAFETY: Current thread is sole owner of its `HOT_TLS`.
+                let hot = unsafe { &mut *c.get() };
+                if !hot.is_quiescent() && !hot.is_stream_mode() {
+                    let (last_id, last_d) = hot.take_last_delta();
+                    if hot.is_overflow_mode() {
+                        if last_id != 0 && last_d != 0 {
+                            // SAFETY: `active_bank_ptr` is exclusively owned by this thread.
+                            unsafe { (*cold.active_bank_ptr).overflow_map.add(last_id, last_d) };
+                        }
+                        cold.flush_l0_to_overflow();
+                    } else {
+                        if last_id != 0 && last_d != 0 {
+                            // SAFETY: `active_bank_ptr` is exclusively owned by this thread.
+                            unsafe { (*cold.active_bank_ptr).insert_delta_sketch(last_id, last_d) };
+                        }
+                        let _ = cold.flush_l0_to_sketch();
+                    }
                 } else {
-                    let _ = local.flush_l0_to_sketch();
+                    hot.last_ptr = 0;
+                    hot.last_id = 0;
                 }
-            }
-            let mut leftover = core::mem::take(&mut local.recycled_ids);
-            if local.id_cursor < local.id_limit {
-                leftover.extend(local.id_cursor..local.id_limit);
+                hot.set_epoch_words(SENTINEL_UNINIT);
+                hot.active_buckets_ptr = core::ptr::null_mut();
+                hot.cold_ptr = core::ptr::null_mut();
+            });
+            let mut leftover = core::mem::take(&mut cold.recycled_ids);
+            if cold.id_cursor < cold.id_limit {
+                leftover.extend(cold.id_cursor..cold.id_limit);
             }
             if !leftover.is_empty() {
                 domain().recycled_batches.lock().unwrap().push(leftover);
             }
-            let g = GLOBAL_EPOCH_WORD.0.load(Ordering::Acquire) & EPOCH_MASK;
-            local.slot.ack_epoch.store(g, Ordering::Release);
-            local.slot.active.store(false, Ordering::Release);
-            local.slot.retired.store(true, Ordering::Release);
-            let _ = FAST_LOCAL_PTR.try_with(|c| c.set(core::ptr::null_mut()));
+            let g = decode_epoch(GLOBAL_EPOCH_WORD.0.load(Ordering::Acquire));
+            cold.slot.ack_epoch.store(g, Ordering::Release);
+            cold.slot.active.store(false, Ordering::Release);
+            cold.slot.retired.store(true, Ordering::Release);
         }
     }
 }
 
 thread_local! {
-    static FAST_LOCAL_PTR: Cell<*mut FastLocal> = const { Cell::new(core::ptr::null_mut()) };
+    /// Inline `const`-TLS hot header: NO `Drop`, zero init branch, zero `Box` indirection!
+    static HOT_TLS: UnsafeCell<HotTls> = const { UnsafeCell::new(HotTls::UNINIT) };
+    /// Separate destructor guard that runs once on thread exit to flush/retire the thread slot.
     static TLS_GUARD: TlsGuard = const { TlsGuard(Cell::new(core::ptr::null_mut())) };
 }
 
 #[cold]
 #[inline(never)]
-fn init_fast_local() -> *mut FastLocal {
-    let raw = Box::into_raw(FastLocal::new_boxed());
-    FAST_LOCAL_PTR.with(|c| c.set(raw));
+fn init_cold(hot: &mut HotTls) -> *mut FastLocalCold {
+    let (cold, local_word, buckets_ptr) = FastLocalCold::new_boxed();
+    let raw = Box::into_raw(cold);
+    hot.cold_ptr = raw;
+    hot.active_buckets_ptr = buckets_ptr;
+    hot.set_epoch_words(local_word);
+    hot.last_ptr = 0;
+    hot.last_id = 0;
+    hot.biased_net = BIASED_NET_ZERO;
     TLS_GUARD.with(|g| g.0.set(raw));
     raw
 }
 
 #[inline(always)]
-pub(crate) fn get_fast_local() -> *mut FastLocal {
-    let ptr = FAST_LOCAL_PTR.with(Cell::get);
-    if !ptr.is_null() {
-        return ptr;
+pub(crate) fn alloc_id_and_slot() -> (u32, *const MetaSlot) {
+    HOT_TLS.with(|c| {
+        // SAFETY: Current thread is sole owner of its `HOT_TLS`.
+        let hot = unsafe { &mut *c.get() };
+        let cold_ptr = if !hot.cold_ptr.is_null() {
+            hot.cold_ptr
+        } else {
+            init_cold(hot)
+        };
+        // SAFETY: `cold_ptr` is initialized and exclusively owned by this thread.
+        unsafe { (*cold_ptr).alloc_id_and_slot() }
+    })
+}
+
+#[cold]
+#[inline(never)]
+fn report_net_balance_with_cold(hot: &mut HotTls, cold: &mut FastLocalCold) {
+    let d = i64::from(hot.biased_net.wrapping_sub(BIASED_NET_ZERO) as i32);
+    hot.biased_net = BIASED_NET_ZERO;
+    let prev = GLOBAL_NET_BALANCE.0.fetch_add(d, Ordering::Relaxed);
+    if (prev + d).unsigned_abs() >= NET_OVERFLOW_THRESHOLD {
+        let cur = GLOBAL_EPOCH_WORD
+            .0
+            .fetch_or(OVERFLOW_MODE_BIT, Ordering::Release);
+        let cur_epoch = decode_epoch(cur);
+        let my_epoch = decode_epoch(hot.clone_word);
+        if cur_epoch == my_epoch {
+            let (last_id, last_d) = hot.take_last_delta();
+            if last_id != 0 && last_d != 0 {
+                // SAFETY: `active_bank_ptr` is exclusively owned by this thread.
+                unsafe { (*cold.active_bank_ptr).overflow_map.add(last_id, last_d) };
+            }
+            cold.flush_l0_to_overflow();
+            hot.set_epoch_words(cur | OVERFLOW_MODE_BIT | OVERFLOW_LOCAL_BIT);
+        }
     }
-    init_fast_local()
+}
+
+#[cold]
+#[inline(never)]
+fn report_net_balance(hot: &mut HotTls) {
+    // SAFETY: Called only when no `&mut FastLocalCold` reference is currently live on the stack.
+    let cold = unsafe { &mut *hot.cold_ptr };
+    report_net_balance_with_cold(hot, cold);
+}
+
+#[cold]
+#[inline(never)]
+fn report_net_balance_and_ret<B>(hot: &mut HotTls, raw: *mut B) -> *mut B {
+    report_net_balance(hot);
+    raw
+}
+
+#[cold]
+#[inline(never)]
+fn sync_epoch_or_mode(hot: &mut HotTls) {
+    if hot.cold_ptr.is_null() {
+        let _ = init_cold(hot);
+        return;
+    }
+    // SAFETY: `cold_ptr` is non-null and owned exclusively by this thread.
+    let cold = unsafe { &mut *hot.cold_ptr };
+    let g = GLOBAL_EPOCH_WORD.0.load(Ordering::Acquire);
+    let g_epoch = decode_epoch(g);
+    let my_epoch = decode_epoch(hot.clone_word);
+    let was_quiescent = hot.is_quiescent();
+
+    if !was_quiescent && g_epoch == my_epoch && (g & OVERFLOW_MODE_BIT) != 0 {
+        if !hot.is_stream_mode() {
+            let (last_id, last_d) = hot.take_last_delta();
+            if last_id != 0 && last_d != 0 {
+                // SAFETY: `active_bank_ptr` is exclusively owned by this thread.
+                unsafe { (*cold.active_bank_ptr).overflow_map.add(last_id, last_d) };
+            }
+            cold.flush_l0_to_overflow();
+        }
+        hot.set_epoch_words(g | OVERFLOW_LOCAL_BIT);
+        return;
+    }
+
+    if !was_quiescent && !hot.is_stream_mode() {
+        let (last_id, last_d) = hot.take_last_delta();
+        if hot.is_overflow_mode() {
+            if last_id != 0 && last_d != 0 {
+                // SAFETY: `active_bank_ptr` is exclusively owned by this thread.
+                unsafe { (*cold.active_bank_ptr).overflow_map.add(last_id, last_d) };
+            }
+            cold.flush_l0_to_overflow();
+        } else {
+            if last_id != 0 && last_d != 0 {
+                // SAFETY: `active_bank_ptr` is exclusively owned by this thread.
+                unsafe { (*cold.active_bank_ptr).insert_delta_sketch(last_id, last_d) };
+            }
+            let _ = cold.flush_l0_to_sketch();
+        }
+    }
+
+    // SAFETY: `slot_ptr` is kept alive by `cold.slot`. RC11 Dekker `fence(SeqCst)` pairs with
+    // settler's `GLOBAL_EPOCH_WORD.store(SeqCst)` + `fence(SeqCst)` + `slot.active.load(Acquire)`.
+    unsafe {
+        (*cold.slot_ptr).active.store(true, Ordering::Release);
+        core::sync::atomic::fence(Ordering::SeqCst);
+        let g2 = GLOBAL_EPOCH_WORD.0.load(Ordering::Acquire);
+        let ep2 = decode_epoch(g2);
+        let bank_ptr = (*cold.slot_ptr).banks[(ep2 & 1) as usize].get();
+        cold.active_bank_ptr = bank_ptr;
+        cold.miss_streak = 0;
+        hot.active_buckets_ptr = core::ptr::addr_of_mut!((*bank_ptr).buckets).cast::<Bucket31>();
+        hot.biased_net = BIASED_NET_ZERO;
+        let next_word = if (g2 & OVERFLOW_MODE_BIT) != 0 {
+            g2 | OVERFLOW_LOCAL_BIT
+        } else {
+            g2
+        };
+        hot.set_epoch_words(next_word);
+        (*cold.slot_ptr).ack_epoch.store(ep2, Ordering::Release);
+    }
+}
+
+/// Forces a `SeqCst` load of `GLOBAL_EPOCH_WORD` and synchronizes this thread to the observed epoch.
+///
+/// Called on the cold `AtomicSpectralArc::swap()` path immediately after `ptr.swap(SeqCst)` to
+/// establish the C++20 `[atomics.order]` total-order chain `S_ep <_hb L_R <_fr SW_W <_sb L_W`.
+#[inline]
+pub(crate) fn sync_epoch_seqcst() {
+    HOT_TLS.with(|c| {
+        // SAFETY: Current thread is sole owner of its `HOT_TLS`.
+        let hot = unsafe { &mut *c.get() };
+        let g = GLOBAL_EPOCH_WORD.0.load(Ordering::SeqCst);
+        if decode_epoch(hot.clone_word) != decode_epoch(g)
+            || hot.is_quiescent()
+            || hot.cold_ptr.is_null()
+        {
+            sync_epoch_or_mode(hot);
+        }
+    });
+}
+
+/// Mode 0 front-cache miss or 20-bit counter saturation handler: flushes previous
+/// `(last_id, clones - drops)` into L0 (never dereferencing `last_ptr`) and installs `meta_ptr`.
+#[cold]
+#[inline(never)]
+fn handle_last_miss<const IS_CLONE: bool>(hot: &mut HotTls, meta_ptr: *const BoxMeta) {
+    // SAFETY: `handle_last_miss` is only reached in initialized Mode 0; `meta_ptr` is live.
+    let cold = unsafe { &mut *hot.cold_ptr };
+    let id = unsafe { (*meta_ptr).powers[1] };
+    let (prev_id, prev_delta) = hot.take_last_delta();
+    if prev_id != 0 && prev_delta != 0 {
+        cold.l0_insert(hot, prev_id, prev_delta);
+    }
+    // Check whether `l0_insert` kept us in Mode 0 or promoted us into Mode 1 / Mode 2.
+    if (hot.clone_word & (STREAM_L1_BIT | OVERFLOW_LOCAL_BIT)) == 0 {
+        hot.last_ptr = meta_ptr.addr();
+        hot.last_id = id;
+        if IS_CLONE {
+            hot.clone_word += 1;
+        } else {
+            hot.drop_word += 1;
+        }
+    } else if hot.is_overflow_mode() {
+        // SAFETY: `active_bank_ptr` is exclusively owned by this thread.
+        unsafe {
+            (*cold.active_bank_ptr)
+                .overflow_map
+                .add(id, if IS_CLONE { 1 } else { -1 });
+        }
+    } else {
+        // SAFETY: `meta_ptr` is live; `active_buckets_ptr` is exclusively owned.
+        unsafe { SpectralBank::add_precomputed::<IS_CLONE>(hot.active_buckets_ptr, &*meta_ptr) };
+        let net = if IS_CLONE {
+            hot.biased_net.wrapping_add(1)
+        } else {
+            hot.biased_net.wrapping_sub(1)
+        };
+        hot.biased_net = net;
+        if (net & BIASED_NET_OOB_MASK) != 0 {
+            report_net_balance_with_cold(hot, cold);
+        }
+    }
+}
+
+/// Frameless leaf Mode 1 streaming fast path (zero stack frame, parallel disjoint SIMD bucket loads,
+/// 1-instruction bitmask net-balance check, tail-calls `report_net_balance` and `record_slow_cold`).
+///
+/// Marked `#[cold]` so the Mode 0 inline hot path (`record_unit_fast`) falls straight through with
+/// zero unconditional branches; in Mode 1 the branch predictor predicts `b.ne` 100% taken.
+#[cold]
+#[inline(never)]
+fn record_slow<const IS_CLONE: bool>(hot: &mut HotTls, g: u64, meta_ptr: *const BoxMeta) {
+    if (g | STREAM_L1_BIT) == hot.clone_word {
+        // SAFETY: `meta_ptr` is a live `BoxMeta`; `active_buckets_ptr` is exclusively owned.
+        unsafe { SpectralBank::add_precomputed::<IS_CLONE>(hot.active_buckets_ptr, &*meta_ptr) };
+        let net = if IS_CLONE {
+            hot.biased_net.wrapping_add(1)
+        } else {
+            hot.biased_net.wrapping_sub(1)
+        };
+        hot.biased_net = net;
+        if (net & BIASED_NET_OOB_MASK) != 0 {
+            report_net_balance(hot);
+        }
+        return;
+    }
+    record_slow_cold::<IS_CLONE>(hot, g, meta_ptr);
+}
+
+#[cold]
+#[inline(never)]
+fn record_slow_cold<const IS_CLONE: bool>(hot: &mut HotTls, g: u64, meta_ptr: *const BoxMeta) {
+    // Mode 0 front-cache miss or 20-bit counter saturation (same epoch, Mode 0)
+    if (hot.clone_word & !CNT_MASK) == g {
+        handle_last_miss::<IS_CLONE>(hot, meta_ptr);
+        return;
+    }
+    // Mode 2 overflow fast path (no epoch change)
+    if (g | OVERFLOW_LOCAL_BIT) == hot.clone_word {
+        // SAFETY: `cold_ptr`, `active_bank_ptr`, and `meta_ptr` are valid and live.
+        unsafe {
+            (*(*hot.cold_ptr).active_bank_ptr)
+                .overflow_map
+                .add((*meta_ptr).powers[1], if IS_CLONE { 1 } else { -1 });
+        }
+        return;
+    }
+    // Epoch changed, uninitialized, quiescent, or bit-63 just fired -> sync then record!
+    sync_epoch_or_mode(hot);
+    record_already_synced_cold::<IS_CLONE>(hot, meta_ptr);
+}
+
+/// Records `+1` or `-1` into the thread's already-synced bank (used after `sync_epoch_or_mode`
+/// and by `AtomicSpectralArc::load_owned` cold paths).
+#[cold]
+#[inline(never)]
+fn record_already_synced_cold<const IS_CLONE: bool>(hot: &mut HotTls, meta_ptr: *const BoxMeta) {
+    let w = hot.clone_word;
+    if (w & (STREAM_L1_BIT | OVERFLOW_LOCAL_BIT)) == 0 {
+        if hot.last_ptr == meta_ptr.addr() {
+            if IS_CLONE {
+                if (hot.clone_word & CNT_MASK) < CNT_MASK {
+                    hot.clone_word += 1;
+                    return;
+                }
+            } else if (hot.drop_word & CNT_MASK) < CNT_MASK {
+                hot.drop_word += 1;
+                return;
+            }
+        }
+        handle_last_miss::<IS_CLONE>(hot, meta_ptr);
+    } else if (w & STREAM_L1_BIT) != 0 {
+        // SAFETY: `meta_ptr` is live; `active_buckets_ptr` is exclusively owned.
+        unsafe { SpectralBank::add_precomputed::<IS_CLONE>(hot.active_buckets_ptr, &*meta_ptr) };
+        let net = if IS_CLONE {
+            hot.biased_net.wrapping_add(1)
+        } else {
+            hot.biased_net.wrapping_sub(1)
+        };
+        hot.biased_net = net;
+        if (net & BIASED_NET_OOB_MASK) != 0 {
+            report_net_balance(hot);
+        }
+    } else {
+        // SAFETY: `cold_ptr`, `active_bank_ptr`, and `meta_ptr` are valid and live.
+        unsafe {
+            (*(*hot.cold_ptr).active_bank_ptr)
+                .overflow_map
+                .add((*meta_ptr).powers[1], if IS_CLONE { 1 } else { -1 });
+        }
+    }
+}
+
+/// Inline 9-instruction, single-`cbnz`, zero-dereference hot path for
+/// `SpectralArc::clone()` (`IS_CLONE = true`) and `SpectralArc::drop()` (`IS_CLONE = false`).
+#[inline(always)]
+pub(crate) fn record_unit_fast<const IS_CLONE: bool>(meta_ptr: *const BoxMeta) {
+    HOT_TLS.with(|c| {
+        // SAFETY: Current thread is sole owner of its `HOT_TLS`.
+        let hot = unsafe { &mut *c.get() };
+        let g = GLOBAL_EPOCH_WORD.0.load(Ordering::Relaxed);
+        let raw_ptr = meta_ptr.addr() as u64;
+        if IS_CLONE {
+            let cw = hot.clone_word;
+            let lp = hot.last_ptr as u64;
+            let next_cw = cw.wrapping_add(1);
+            // Integer bitwise combine compiles on ARM64 to exact-width 8-byte `ldr`/`str`
+            // (avoiding Apple Silicon's `str -> ldp` partial-forwarding stall) plus a single
+            // `eor + orr x, x, y, lsr #20 + cbnz` branch.
+            if (((next_cw ^ g) >> (EPOCH_SHIFT - 1)) | (lp ^ raw_ptr)) == 0 {
+                hot.clone_word = next_cw;
+            } else {
+                record_slow::<true>(hot, g, meta_ptr);
+            }
+        } else {
+            let lp = hot.last_ptr as u64;
+            let dw = hot.drop_word;
+            let next_dw = dw.wrapping_add(1);
+            if (((next_dw ^ g) >> (EPOCH_SHIFT - 1)) | (lp ^ raw_ptr)) == 0 {
+                hot.drop_word = next_dw;
+            } else {
+                record_slow::<false>(hot, g, meta_ptr);
+            }
+        }
+    });
+}
+
+/// Inline zero-dereference hot path for `AtomicSpectralArc::load_owned()`.
+///
+/// Guarantees the thread is pinned to its active epoch BEFORE executing `ptr.load(SeqCst)`,
+/// then records `+1` into that exact pinned epoch without re-syncing.
+///
+/// # Safety
+/// Every non-null `*mut B` stored in `ptr` must be `#[repr(C)]` with `BoxMeta` at offset 0.
+#[inline(always)]
+pub(crate) unsafe fn atomic_load_owned_fast<B>(ptr: &AtomicPtr<B>) -> *mut B {
+    HOT_TLS.with(|c| {
+        // SAFETY: Current thread is sole owner of its `HOT_TLS`.
+        let hot = unsafe { &mut *c.get() };
+        let g = GLOBAL_EPOCH_WORD.0.load(Ordering::Relaxed);
+        let cw = hot.clone_word;
+        let lp = hot.last_ptr;
+        let next_cw = cw.wrapping_add(1);
+        if (next_cw ^ g) < CNT_GUARD_BIT {
+            // Fast path: already active & synced to epoch `g` in Mode 0, counter won't overflow!
+            let raw = ptr.load(Ordering::SeqCst);
+            if raw.addr() == lp {
+                hot.clone_word = next_cw;
+            } else {
+                handle_last_miss::<true>(hot, raw.cast::<BoxMeta>());
+            }
+            raw
+        } else {
+            // SAFETY: Forwarded from caller precondition.
+            unsafe { atomic_load_owned_slow(hot, g, ptr) }
+        }
+    })
+}
+
+/// Mode 1 leaf path for `AtomicSpectralArc::load_owned()`.
+#[cold]
+#[inline(never)]
+unsafe fn atomic_load_owned_slow<B>(hot: &mut HotTls, g: u64, ptr: &AtomicPtr<B>) -> *mut B {
+    if (g | STREAM_L1_BIT) == hot.clone_word {
+        // Already active & synced to epoch `g` in Mode 1! Pin holds BEFORE `ptr.load(SeqCst)`.
+        let raw = ptr.load(Ordering::SeqCst);
+        // SAFETY: `raw` is a live `ArcBox` with `BoxMeta` at offset 0; active bank is exclusively owned.
+        unsafe {
+            SpectralBank::add_precomputed::<true>(hot.active_buckets_ptr, &*raw.cast::<BoxMeta>());
+        }
+        let net = hot.biased_net.wrapping_add(1);
+        hot.biased_net = net;
+        if (net & BIASED_NET_OOB_MASK) != 0 {
+            return report_net_balance_and_ret(hot, raw);
+        }
+        return raw;
+    }
+    // SAFETY: Forwarded from caller precondition.
+    unsafe { atomic_load_owned_cold(hot, g, ptr) }
+}
+
+#[cold]
+#[inline(never)]
+unsafe fn atomic_load_owned_cold<B>(hot: &mut HotTls, g: u64, ptr: &AtomicPtr<B>) -> *mut B {
+    if (hot.clone_word & !CNT_MASK) == g {
+        // Mode 0 same epoch, 20-bit counter just saturated — already pinned BEFORE `ptr.load(SeqCst)`.
+        let raw = ptr.load(Ordering::SeqCst);
+        handle_last_miss::<true>(hot, raw.cast::<BoxMeta>());
+        return raw;
+    }
+    if (g | OVERFLOW_LOCAL_BIT) != hot.clone_word {
+        // Sync epoch FIRST (before loading `ptr`)!
+        sync_epoch_or_mode(hot);
+    }
+    let raw = ptr.load(Ordering::SeqCst);
+    record_already_synced_cold::<true>(hot, raw.cast::<BoxMeta>());
+    raw
 }
 
 /// Marks the current thread as quiescent, flushing its L0 buffer to the current epoch bank
@@ -671,11 +1101,41 @@ pub(crate) fn get_fast_local() -> *mut FastLocal {
 /// The thread automatically re-enters active state on its next `clone`, `drop`, or `load_owned`
 /// via the cold Dekker path.
 pub fn quiescent() {
-    let ptr = FAST_LOCAL_PTR.with(Cell::get);
-    if !ptr.is_null() {
-        // SAFETY: `ptr` is valid for the current thread's lifetime until `TLS_GUARD` drops.
-        unsafe { (*ptr).set_quiescent() };
-    }
+    HOT_TLS.with(|c| {
+        // SAFETY: Current thread is sole owner of its `HOT_TLS`.
+        let hot = unsafe { &mut *c.get() };
+        if hot.cold_ptr.is_null() {
+            return;
+        }
+        // SAFETY: `cold_ptr` is initialized and owned by this thread.
+        let cold = unsafe { &mut *hot.cold_ptr };
+        if !hot.is_quiescent() && !hot.is_stream_mode() {
+            let (last_id, last_d) = hot.take_last_delta();
+            if hot.is_overflow_mode() {
+                if last_id != 0 && last_d != 0 {
+                    // SAFETY: `active_bank_ptr` is exclusively owned by this thread.
+                    unsafe { (*cold.active_bank_ptr).overflow_map.add(last_id, last_d) };
+                }
+                cold.flush_l0_to_overflow();
+            } else {
+                if last_id != 0 && last_d != 0 {
+                    // SAFETY: `active_bank_ptr` is exclusively owned by this thread.
+                    unsafe { (*cold.active_bank_ptr).insert_delta_sketch(last_id, last_d) };
+                }
+                let _ = cold.flush_l0_to_sketch();
+            }
+        } else {
+            hot.last_ptr = 0;
+            hot.last_id = 0;
+        }
+        let g = decode_epoch(GLOBAL_EPOCH_WORD.0.load(Ordering::Acquire));
+        hot.set_epoch_words(SENTINEL_QUIESCENT);
+        // SAFETY: `slot_ptr` is kept alive by `cold.slot`.
+        unsafe {
+            (*cold.slot_ptr).ack_epoch.store(g, Ordering::Release);
+            (*cold.slot_ptr).active.store(false, Ordering::Release);
+        }
+    });
 }
 
 /// Runs `f` while the current thread is marked quiescent (e.g., before sleeping, parking,
@@ -814,13 +1274,15 @@ impl Domain {
     pub fn settle_epoch(&self) -> SettleStats {
         let mut st = self.settler.lock().unwrap();
         let closed_word = GLOBAL_EPOCH_WORD.0.load(Ordering::Relaxed);
-        let closed_epoch = closed_word & EPOCH_MASK;
+        let closed_epoch = decode_epoch(closed_word);
         let overflow_triggered = (closed_word & OVERFLOW_MODE_BIT) != 0;
         let next_epoch = closed_epoch + 1;
         let bank_idx = (closed_epoch & 1) as usize;
 
         GLOBAL_NET_BALANCE.0.store(0, Ordering::Relaxed);
-        GLOBAL_EPOCH_WORD.0.store(next_epoch, Ordering::SeqCst);
+        GLOBAL_EPOCH_WORD
+            .0
+            .store(encode_epoch(next_epoch), Ordering::SeqCst);
         core::sync::atomic::fence(Ordering::SeqCst);
 
         let slots: Vec<Arc<ThreadSlot>> = self.slots.lock().unwrap().clone();
@@ -841,7 +1303,7 @@ impl Domain {
 
         for slot in &slots {
             // SAFETY: Every active thread has acked `next_epoch` (Release -> Acquire) or is
-            // quiescent/retired (Release -> SeqCst), so no thread accesses `banks[bank_idx]`.
+            // quiescent/retired (Release -> Acquire), so no thread accesses `banks[bank_idx]`.
             let bank = unsafe { &mut *slot.banks[bank_idx].get() };
             epoch_bytes +=
                 core::mem::size_of::<[Bucket31; BUCKET_COUNT]>() + bank.overflow_map.bytes_allocated();
@@ -1001,15 +1463,18 @@ impl Domain {
 pub unsafe fn reset_for_miri_teardown() {
     quiescent();
     let _ = settle_full();
-    let ptr = FAST_LOCAL_PTR.with(Cell::get);
-    if !ptr.is_null() {
-        // SAFETY: Current thread is sole owner of its `FastLocal`.
-        let local = unsafe { &mut *ptr };
-        local.id_cursor = 0;
-        local.id_limit = 0;
-        local.cached_seg_ptr = core::ptr::null();
-        local.recycled_ids.clear();
-    }
+    HOT_TLS.with(|c| {
+        // SAFETY: Current thread is sole owner of its `HOT_TLS`.
+        let hot = unsafe { &mut *c.get() };
+        if !hot.cold_ptr.is_null() {
+            // SAFETY: Current thread is sole owner of its `FastLocalCold`.
+            let cold = unsafe { &mut *hot.cold_ptr };
+            cold.id_cursor = 0;
+            cold.id_limit = 0;
+            cold.cached_seg_ptr = core::ptr::null();
+            cold.recycled_ids.clear();
+        }
+    });
     domain().recycled_batches.lock().unwrap().clear();
     {
         let mut st = domain().settler.lock().unwrap();
