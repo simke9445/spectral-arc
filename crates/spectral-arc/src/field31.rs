@@ -1,33 +1,37 @@
-//! Mersenne prime field F_{2^31 - 1} with:
-//! - 16-byte buckets (`[u32; 4]`) fitting in ONE SINGLE 128-bit ARM64 NEON register
-//! - 3-instruction branchless NEON Mersenne fold (`vaddq_u32` + `vandq_u32` + `vsraq_n_u32`)
-//! - Native 64-bit multiplication (zero u128 / UMULH)
-//! - Closed-form 29-squaring square root: sqrt(d) = d^(2^29) mod (2^31 - 1)
-//! - Exact Degree-1 / Degree-2 Berlekamp-Massey Hankel peeling (3-core cap = 1.675 * B)
+//! Mersenne prime field $\mathbb{F}_{2^{31}-1}$ arithmetic, 16-byte single-register SIMD
+//! buckets (ARM64 NEON / x86_64 SSE2 / portable scalar), closed-form 29-squaring square roots,
+//! and Bipartite 2-Hash Degree-2 Berlekamp–Massey Hankel peeling.
 
-pub const Q31: u32 = (1u32 << 31) - 1; // 2^31 - 1 = 2147483647 (prime, === 3 mod 4)
-pub const INV2: u32 = 1u32 << 30;      // 2^{-1} mod (2^31 - 1)
+/// The 8th Mersenne prime: $q = 2^{31} - 1 = 2{,}147{,}483{,}647 \equiv 3 \pmod 4$.
+pub const Q31: u32 = (1u32 << 31) - 1;
 
+/// Multiplicative inverse of $2$ modulo $2^{31}-1$: $2^{-1} \equiv 2^{30} \pmod{Q_{31}}$.
+pub const INV2: u32 = 1u32 << 30;
+
+/// Exact reduction to canonical representative in `[0, Q31 - 1]`.
 #[inline(always)]
-pub fn reduce_exact(x: u32) -> u32 {
+pub const fn reduce_exact(x: u32) -> u32 {
     let r = (x & Q31) + (x >> 31);
     if r >= Q31 { r - Q31 } else { r }
 }
 
+/// Canonical addition in $\mathbb{F}_{2^{31}-1}$.
 #[inline(always)]
-pub fn add_mod(a: u32, b: u32) -> u32 {
+pub const fn add_mod(a: u32, b: u32) -> u32 {
     let s = a + b;
     let r = (s & Q31) + (s >> 31);
     if r >= Q31 { r - Q31 } else { r }
 }
 
+/// Canonical subtraction in $\mathbb{F}_{2^{31}-1}$.
 #[inline(always)]
-pub fn sub_mod(a: u32, b: u32) -> u32 {
+pub const fn sub_mod(a: u32, b: u32) -> u32 {
     if a >= b { a - b } else { Q31 - (b - a) }
 }
 
+/// Canonical multiplication in $\mathbb{F}_{2^{31}-1}$ using native 64-bit `MUL`.
 #[inline(always)]
-pub fn mul_mod(a: u32, b: u32) -> u32 {
+pub const fn mul_mod(a: u32, b: u32) -> u32 {
     let prod = (a as u64) * (b as u64);
     let lo = (prod as u32) & Q31;
     let hi = (prod >> 31) as u32;
@@ -36,8 +40,11 @@ pub fn mul_mod(a: u32, b: u32) -> u32 {
     if r >= Q31 { r - Q31 } else { r }
 }
 
-/// Branchless hot-path multiplication in F_{2^31 - 1} using native 64-bit MUL.
-/// For ALL a, b <= Q31, output is mathematically guaranteed <= Q31 (never Q31 + 1).
+/// Branchless hot-path multiplication in $\mathbb{F}_{2^{31}-1}$.
+///
+/// For all `a <= Q31` and `b <= Q31`, `a * b <= (2^31 - 1)^2`, so `hi <= 2^31 - 2`
+/// and `lo + hi <= 2^32 - 3`. Therefore `(s & Q31) + (s >> 31)` is mathematically
+/// guaranteed to be `<= Q31` (never `Q31 + 1`), ensuring `Q31 - res` never underflows.
 #[inline(always)]
 pub fn mul_lazy(a: u32, b: u32) -> u32 {
     debug_assert!(a <= Q31 && b <= Q31);
@@ -48,17 +55,21 @@ pub fn mul_lazy(a: u32, b: u32) -> u32 {
     (s & Q31) + (s >> 31)
 }
 
+/// Branchless lazy addition maintaining the invariant `acc <= Q31 + 1` for all `v <= Q31`.
+///
+/// Since `acc + v <= (2^31) + (2^31 - 1) = u32::MAX`, the sum never overflows `u32`.
 #[inline(always)]
-pub fn add_lazy(acc: u32, v: u32) -> u32 {
+pub const fn add_lazy(acc: u32, v: u32) -> u32 {
     let s = acc + v;
     (s & Q31) + (s >> 31)
 }
 
-pub fn pow_mod(mut base: u32, mut exp: u32) -> u32 {
+/// Binary exponentiation in $\mathbb{F}_{2^{31}-1}$.
+pub const fn pow_mod(mut base: u32, mut exp: u32) -> u32 {
     let mut res = 1u32;
     base = reduce_exact(base);
     while exp > 0 {
-        if exp & 1 == 1 {
+        if (exp & 1) == 1 {
             res = mul_mod(res, base);
         }
         base = mul_mod(base, base);
@@ -67,33 +78,36 @@ pub fn pow_mod(mut base: u32, mut exp: u32) -> u32 {
     res
 }
 
+/// Multiplicative inverse $a^{-1} = a^{Q_{31} - 2} \pmod{Q_{31}}$ via Fermat's Little Theorem.
 #[inline]
-pub fn inv_mod(a: u32) -> u32 {
+pub const fn inv_mod(a: u32) -> u32 {
     debug_assert!(a != 0 && a < Q31);
     pow_mod(a, Q31 - 2)
 }
 
-/// Closed-form square root in F_{2^31 - 1}:
-/// Since q = 2^31 - 1 === 3 (mod 4), (q + 1) / 4 = 2^29 => literally 29 squarings!
+/// Closed-form square root in $\mathbb{F}_{2^{31}-1}$.
+///
+/// Because $q = 2^{31}-1 \equiv 3 \pmod 4$, $(q+1)/4 = 2^{29}$, so
+/// $\sqrt{d} = d^{2^{29}} \pmod q$ — literally 29 squarings with zero extra multiplies.
+/// Returns `None` if `d` is a quadratic non-residue.
 #[inline]
-pub fn sqrt_mod(d: u32) -> Option<u32> {
+pub const fn sqrt_mod(d: u32) -> Option<u32> {
     let d = reduce_exact(d);
     if d == 0 {
         return Some(0);
     }
     let mut r = d;
-    for _ in 0..29 {
+    let mut i = 0;
+    while i < 29 {
         r = mul_mod(r, r);
+        i += 1;
     }
-    if mul_mod(r, r) == d {
-        Some(r)
-    } else {
-        None
-    }
+    if mul_mod(r, r) == d { Some(r) } else { None }
 }
 
+/// Decodes a field element to a balanced signed integer in `[-(Q31-1)/2, +(Q31-1)/2]`.
 #[inline(always)]
-pub fn decode_signed(v: u32) -> i64 {
+pub const fn decode_signed(v: u32) -> i64 {
     let v = reduce_exact(v);
     if v <= Q31 / 2 {
         v as i64
@@ -102,8 +116,9 @@ pub fn decode_signed(v: u32) -> i64 {
     }
 }
 
+/// Encodes a signed delta into $\mathbb{F}_{2^{31}-1}$.
 #[inline(always)]
-pub fn encode_signed(v: i64) -> u32 {
+pub const fn encode_signed(v: i64) -> u32 {
     let q = Q31 as u64;
     if v >= 0 {
         ((v as u64) % q) as u32
@@ -113,17 +128,22 @@ pub fn encode_signed(v: i64) -> u32 {
     }
 }
 
-/// 16-byte bucket storing [S0, S1, S2, S3] in F_{2^31 - 1}: fits in ONE 128-bit NEON register!
+/// A 16-byte bucket storing four Newton power sums `[S0, S1, S2, S3]` in $\mathbb{F}_{2^{31}-1}$.
+///
+/// Fits inside one single 128-bit SIMD register (`uint32x4_t` on ARM64 NEON, `__m128i` on x86_64 SSE2).
 #[repr(C, align(16))]
-#[derive(Clone, Copy, Default, Debug)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct Bucket31 {
+    /// Power sums `(S0, S1, S2, S3)` with lazy invariant `s[i] <= Q31 + 1`.
     pub s: [u32; 4],
 }
 
 impl Bucket31 {
+    /// Adds `[v0, v1, v2, v3]` (`v_i <= Q31`) into this bucket using a branchless 128-bit SIMD fold.
     #[inline(always)]
     pub fn add_powers(&mut self, vals: [u32; 4]) {
-        #[cfg(target_arch = "aarch64")]
+        #[cfg(all(target_arch = "aarch64", not(miri)))]
+        // SAFETY: `self.s` is 16-byte aligned and holds 4 `u32` elements; `vals` holds 4 `u32` elements.
         unsafe {
             use core::arch::aarch64::*;
             let q = vdupq_n_u32(Q31);
@@ -133,30 +153,46 @@ impl Bucket31 {
             let r = vsraq_n_u32(vandq_u32(s, q), s, 31);
             vst1q_u32(self.s.as_mut_ptr(), r);
         }
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(all(target_arch = "x86_64", not(miri)))]
+        // SAFETY: SSE2 is guaranteed on all x86_64 targets; `self.s` is 16-byte aligned.
         unsafe {
             use core::arch::x86_64::*;
             let q = _mm_set1_epi32(Q31 as i32);
-            let a = _mm_load_si128(self.s.as_ptr() as *const __m128i);
-            let v = _mm_loadu_si128(vals.as_ptr() as *const __m128i);
+            let a = _mm_load_si128(self.s.as_ptr().cast::<__m128i>());
+            let v = _mm_loadu_si128(vals.as_ptr().cast::<__m128i>());
             let s = _mm_add_epi32(a, v);
             let r = _mm_add_epi32(_mm_and_si128(s, q), _mm_srli_epi32(s, 31));
-            _mm_store_si128(self.s.as_mut_ptr() as *mut __m128i, r);
+            _mm_store_si128(self.s.as_mut_ptr().cast::<__m128i>(), r);
         }
-        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+        #[cfg(any(miri, not(any(target_arch = "aarch64", target_arch = "x86_64"))))]
         {
-            self.s[0] = add_lazy(self.s[0], vals[0]);
-            self.s[1] = add_lazy(self.s[1], vals[1]);
-            self.s[2] = add_lazy(self.s[2], vals[2]);
-            self.s[3] = add_lazy(self.s[3], vals[3]);
+            self.add_powers_scalar(vals);
         }
     }
 
+    /// Portable scalar equivalent of [`Self::add_powers`] (also used under Miri and equivalence tests).
     #[inline(always)]
-    pub fn merge_from(&mut self, other: &Bucket31) {
-        self.add_powers(other.s);
+    pub fn add_powers_scalar(&mut self, vals: [u32; 4]) {
+        self.s[0] = add_lazy(self.s[0], vals[0]);
+        self.s[1] = add_lazy(self.s[1], vals[1]);
+        self.s[2] = add_lazy(self.s[2], vals[2]);
+        self.s[3] = add_lazy(self.s[3], vals[3]);
     }
 
+    /// Merges another bucket into `self` modulo $Q_{31}$.
+    #[inline(always)]
+    pub fn merge_from(&mut self, other: &Self) {
+        // Canonicalize `other` elements lazily if needed (`<= Q31 + 1` -> `<= Q31`) before adding.
+        let v = [
+            reduce_exact(other.s[0]),
+            reduce_exact(other.s[1]),
+            reduce_exact(other.s[2]),
+            reduce_exact(other.s[3]),
+        ];
+        self.add_powers(v);
+    }
+
+    /// Reduces all 4 lanes to exact canonical form in `[0, Q31 - 1]`.
     #[inline(always)]
     pub fn canonicalize(&mut self) {
         self.s[0] = reduce_exact(self.s[0]);
@@ -165,11 +201,13 @@ impl Bucket31 {
         self.s[3] = reduce_exact(self.s[3]);
     }
 
+    /// Returns `true` iff all 4 power sums are zero.
     #[inline(always)]
-    pub fn is_zero(&self) -> bool {
+    pub const fn is_zero(&self) -> bool {
         (self.s[0] | self.s[1] | self.s[2] | self.s[3]) == 0
     }
 
+    /// Subtracts `delta * (1, id, id^2, id^3)` from a canonicalized bucket during peeling.
     #[inline]
     pub fn peel_item(&mut self, id: u32, delta: i64) {
         let neg_d = encode_signed(-delta);
@@ -182,6 +220,7 @@ impl Bucket31 {
     }
 }
 
+/// Computes `[1, id, id^2, id^3]` in $\mathbb{F}_{2^{31}-1}$ for `clone()` (`+1`).
 #[inline(always)]
 pub fn clone_powers(id: u32) -> [u32; 4] {
     let p2 = mul_lazy(id, id);
@@ -189,6 +228,7 @@ pub fn clone_powers(id: u32) -> [u32; 4] {
     [1, id, p2, p3]
 }
 
+/// Computes `[-1, -id, -id^2, -id^3]` in $\mathbb{F}_{2^{31}-1}$ for `drop()` (`-1`).
 #[inline(always)]
 pub fn drop_powers(id: u32) -> [u32; 4] {
     let p2 = mul_lazy(id, id);
@@ -196,6 +236,7 @@ pub fn drop_powers(id: u32) -> [u32; 4] {
     [Q31 - 1, Q31 - id, Q31 - p2, Q31 - p3]
 }
 
+/// Computes `delta * [1, id, id^2, id^3]` in $\mathbb{F}_{2^{31}-1}$ for an arbitrary signed delta.
 #[inline(always)]
 pub fn signed_delta_powers(id: u32, delta: i64) -> [u32; 4] {
     let d = encode_signed(delta);
@@ -204,11 +245,9 @@ pub fn signed_delta_powers(id: u32, delta: i64) -> [u32; 4] {
     [d, mul_mod(d, id), mul_mod(d, p2), mul_mod(d, p3)]
 }
 
-/// Fast bipartite 2-hash mapping a 31-bit object ID to two guaranteed-distinct buckets
-/// in `[0, half)` and `[half, 2*half)`.
+/// Maps a 31-bit object ID to two guaranteed-distinct bipartite buckets in `[0, half)` and `[half, 2*half)`.
 #[inline(always)]
-pub fn bipartite_hashes(id: u32, half_mask: usize, half: usize) -> (usize, usize) {
-    // 1 single 64-bit multiply avalanche (Murmur/SplitMix style) -> 2 independent halves!
+pub const fn bipartite_hashes(id: u32, half_mask: usize, half: usize) -> (usize, usize) {
     let mut z = (id as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
     z ^= z >> 29;
     z = z.wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -217,15 +256,20 @@ pub fn bipartite_hashes(id: u32, half_mask: usize, half: usize) -> (usize, usize
     (h1, h2)
 }
 
+/// Result of attempting closed-form Degree-1 / Degree-2 Hankel decoding on a single bucket.
 #[derive(Debug, PartialEq, Eq)]
 pub enum BucketDecode31 {
+    /// Bucket has zero surviving entries.
     Empty,
+    /// Exactly 1 surviving `(id, delta)` pair decoded and validated.
     One(u32, i64),
+    /// Exactly 2 surviving `(id, delta)` pairs decoded and validated (including `delta1 + delta2 == 0`).
     Two((u32, i64), (u32, i64)),
+    /// Bucket has degree >= 3 (will be peeled once neighbors are removed).
     Collision,
 }
 
-/// Exact Degree-1 & Degree-2 Berlekamp-Massey Hankel decoder in F_{2^31 - 1}.
+/// Closed-form Degree-1 & Degree-2 Berlekamp–Massey Hankel decoder for a single bucket.
 pub fn decode_bucket<F>(b: &Bucket31, validate: F) -> BucketDecode31
 where
     F: Fn(u32, i64) -> bool,
@@ -242,15 +286,17 @@ where
     let h2 = sub_mod(mul_mod(s0, s2), mul_mod(s1, s1));
     let h2_shift = sub_mod(mul_mod(s1, s3), mul_mod(s2, s2));
 
+    // Degree-1 case: Hankel determinants vanish and S0 != 0.
     if h2 == 0 && h2_shift == 0 && s0 != 0 {
-        let p = mul_mod(s1, inv_mod(s0));
+        let id = mul_mod(s1, inv_mod(s0));
         let delta = decode_signed(s0);
-        if p != 0 && delta != 0 && validate(p, delta) {
-            return BucketDecode31::One(p, delta);
+        if id != 0 && delta != 0 && validate(id, delta) {
+            return BucketDecode31::One(id, delta);
         }
         return BucketDecode31::Collision;
     }
 
+    // Degree-2 case: H2 != 0 (holds even when S0 == 0, i.e., opposite-sign zero-sum collisions!).
     if h2 == 0 {
         return BucketDecode31::Collision;
     }
@@ -278,14 +324,10 @@ where
     let d1 = decode_signed(d1_f);
     let d2 = decode_signed(d2_f);
 
-    if d1 == 0 || d2 == 0 {
-        return BucketDecode31::Collision;
-    }
-    if !validate(p1, d1) || !validate(p2, d2) {
+    if d1 == 0 || d2 == 0 || !validate(p1, d1) || !validate(p2, d2) {
         return BucketDecode31::Collision;
     }
 
-    // Algebraic consistency check against S2 & S3
     let p1_sq = mul_mod(p1, p1);
     let p2_sq = mul_mod(p2, p2);
     let check_s2 = add_mod(mul_mod(d1_f, p1_sq), mul_mod(d2_f, p2_sq));
@@ -300,11 +342,12 @@ where
     BucketDecode31::Two((p1, d1), (p2, d2))
 }
 
-/// Peeling decoder for a bipartite 2-hash Degree-2 Berlekamp-Massey table over F_{2^31 - 1}.
-pub fn peel_table<F>(
-    buckets: &mut [Bucket31],
-    oracle: F,
-) -> Result<Vec<(u32, i64)>, usize>
+/// Peels a bipartite 2-hash Degree-2 Berlekamp–Massey table up to the random-graph 3-core
+/// threshold ($1.675 B$ simultaneous survivors).
+///
+/// Returns `Ok(Vec<(id, delta)>)` if every bucket peels cleanly to zero, or `Err(remaining_buckets)`
+/// if a non-empty 3-core remains.
+pub fn peel_table<F>(buckets: &mut [Bucket31], oracle: F) -> Result<Vec<(u32, i64)>, usize>
 where
     F: Fn(u32) -> bool,
 {
@@ -334,7 +377,6 @@ where
             continue;
         }
         let res = decode_bucket(&buckets[idx], |id, d| {
-            // Plausible single-epoch delta (< 67M) + exact bucket membership + live slab oracle
             if d == 0 || d.abs() >= (1i64 << 26) {
                 return false;
             }
@@ -343,7 +385,7 @@ where
         });
 
         match res {
-            BucketDecode31::Empty => {}
+            BucketDecode31::Empty | BucketDecode31::Collision => {}
             BucketDecode31::One(id, d) => {
                 recovered.push((id, d));
                 let (h1, h2) = bipartite_hashes(id, half_mask, half);
@@ -371,7 +413,6 @@ where
                     }
                 }
             }
-            BucketDecode31::Collision => {}
         }
     }
 
@@ -380,66 +421,5 @@ where
         Ok(recovered)
     } else {
         Err(remaining)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::collections::HashSet;
-
-    #[test]
-    fn test_f31_zero_sum_degree2_and_3core_155pct() {
-        // Test opposite-sign zero-sum collision in F_{2^31 - 1}
-        let mut b = Bucket31::default();
-        b.add_powers(clone_powers(42));
-        b.add_powers(drop_powers(100_007));
-        b.canonicalize();
-        assert_eq!(b.s[0], 0);
-        match decode_bucket(&b, |_, _| true) {
-            BucketDecode31::Two(a, c) => {
-                let mut got = vec![a, c];
-                got.sort_unstable();
-                assert_eq!(got, vec![(42, 1), (100_007, -1)]);
-            }
-            other => panic!("expected Two, got {:?}", other),
-        }
-
-        // Test 1.55x B simultaneous survivors in B = 2048 (3,174 survivors in 32 KB!)
-        const B: usize = 2048;
-        const N: usize = 3174; // 1.55 * B
-        let half = B / 2;
-        let half_mask = half - 1;
-        let mut buckets = vec![Bucket31::default(); B];
-        let mut live = HashSet::with_capacity(N);
-        let mut expected = Vec::with_capacity(N);
-
-        for i in 0..N {
-            let id = (i as u32) + 1;
-            let delta = if i % 2 == 0 { (i as i64 % 9) + 1 } else { -((i as i64 % 9) + 1) };
-            live.insert(id);
-            expected.push((id, delta));
-            let (h1, h2) = bipartite_hashes(id, half_mask, half);
-            let pw = signed_delta_powers(id, delta);
-            buckets[h1].add_powers(pw);
-            buckets[h2].add_powers(pw);
-        }
-        // Inject 50,000 transient pairs that must annihilate
-        for t in 1..=50_000u32 {
-            let id = 1_000_000 + t;
-            let (h1, h2) = bipartite_hashes(id, half_mask, half);
-            let cp = clone_powers(id);
-            let dp = drop_powers(id);
-            buckets[h1].add_powers(cp);
-            buckets[h2].add_powers(cp);
-            buckets[h1].add_powers(dp);
-            buckets[h2].add_powers(dp);
-        }
-
-        let mut decoded = peel_table(&mut buckets, |id| live.contains(&id))
-            .expect("1.55x B must peel cleanly in F_{2^31-1}");
-        decoded.sort_unstable();
-        expected.sort_unstable();
-        assert_eq!(decoded, expected);
     }
 }

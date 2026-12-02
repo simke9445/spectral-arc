@@ -1,5 +1,4 @@
 pub mod checkpoint_v1;
-pub mod field31;
 pub mod field61;
 pub mod field64;
 pub mod ring;
@@ -8,7 +7,16 @@ pub mod sota_l0_hash;
 pub mod spectral_v2;
 pub mod spectral_v3;
 pub mod spectral_v4;
-pub mod spectral_v5;
+
+/// Re-export public `spectral_arc` crate as `spectral_v5` for benchmark compatibility.
+pub mod spectral_v5 {
+    pub use spectral_arc::{
+        AtomicSpectralArc, Domain as DomainV5, SettleStats as SettleStatsV5,
+        SettlerHandle as SettlerHandleV5, SpectralArc as SpectralArcV5, domain as domain_v5,
+        live_objects as count_live_objects_v5, quiescent as thread_quiescent_v5,
+        quiescent_scope, settle_epoch, settle_full, spawn_settler,
+    };
+}
 
 #[cfg(test)]
 mod integration_tests {
@@ -203,6 +211,6 @@ mod integration_tests {
             SWAPS + 1,
             "every swapped object must be dropped exactly once"
         );
-        assert_eq!(domain_v5().count_live_objects(), 0, "zero leaked objects");
+        assert_eq!(spectral_arc::live_objects(), 0, "zero leaked objects");
     }
 }

@@ -1,13 +1,13 @@
-use antimatter_arc::checkpoint_v1::{
+use antimatter_benchmarks::checkpoint_v1::{
     domain_v1, thread_quiescent_v1, AntimatterArcV1,
 };
-use antimatter_arc::field61::{self, Bucket};
-use antimatter_arc::field64;
-use antimatter_arc::ring::spsc_channel;
-use antimatter_arc::spectral_v2::{
+use antimatter_benchmarks::field61::{self, Bucket};
+use antimatter_benchmarks::field64;
+use antimatter_benchmarks::ring::spsc_channel;
+use antimatter_benchmarks::spectral_v2::{
     domain_v2, thread_quiescent_v2, SpectralArcV2,
 };
-use antimatter_arc::spectral_v3::{
+use antimatter_benchmarks::spectral_v3::{
     domain_v3, thread_quiescent_v3, SpectralArcV3,
 };
 use std::collections::HashSet;

@@ -11,11 +11,11 @@
 //!   [Stack B] Toughest Non-Algebraic: `L0 + Deferred-FxHash` + `AtomicL0HashArc::load_owned()`
 //!   [Stack C] Spectral Antimatter v5: `SpectralArcV5` + `AtomicSpectralArc::load_owned()` + `SettlerHandleV5`
 
-use antimatter_arc::ring::spsc_channel;
-use antimatter_arc::sota_l0_hash::{
+use antimatter_benchmarks::ring::spsc_channel;
+use antimatter_benchmarks::sota_l0_hash::{
     domain_l0_hash, thread_quiescent_l0_hash, AtomicL0HashArc, L0DeferredHashArc,
 };
-use antimatter_arc::spectral_v5::{
+use antimatter_benchmarks::spectral_v5::{
     domain_v5, quiescent_scope, thread_quiescent_v5, AtomicSpectralArc, SpectralArcV5,
 };
 use arc_swap::ArcSwap;
@@ -476,7 +476,7 @@ fn run_stack_spectral_v5() -> BrokerReport {
     });
 
     // Zero-boilerplate RAII background settler!
-    let settler = domain_v5().spawn_settler(Duration::from_millis(1));
+    let settler = spectral_arc::spawn_settler(Duration::from_millis(1));
 
     thread_quiescent_v5();
     bar.wait();
@@ -489,7 +489,8 @@ fn run_stack_spectral_v5() -> BrokerReport {
     let swaps = reloader.join().unwrap();
     drop(settler);
 
-    let (peak_b, s_avg, s_p99, s_max, _ov) = domain_v5().detailed_metrics();
+    let m = domain_v5().metrics();
+    let (peak_b, s_avg, s_p99, s_max) = (m.peak_epoch_bytes, m.avg_settle_us, m.p99_settle_us, m.max_settle_us);
     drop(cache);
     drop(routing);
     thread_quiescent_v5();
@@ -499,7 +500,7 @@ fn run_stack_spectral_v5() -> BrokerReport {
     let expected = CACHE_FRAMES as u64 + live_allocs.load(Ordering::SeqCst) + swaps + 1;
     let verified = frame_drops.load(Ordering::SeqCst) + route_drops.load(Ordering::SeqCst);
     assert_eq!(verified, expected);
-    assert_eq!(domain_v5().count_live_objects(), 0);
+    assert_eq!(spectral_arc::live_objects(), 0);
 
     let (p50, p99, p999, max) = summarize_latencies(all_lats);
     BrokerReport {

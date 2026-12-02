@@ -2,11 +2,11 @@
 //! (the strongest possible non-algebraic competitor, built on the EXACT SAME 64-shard,
 //! const-TLS, 64-entry L0 + streaming-bypass, O(quarantined) infrastructure).
 
-use antimatter_arc::ring::spsc_channel;
-use antimatter_arc::sota_l0_hash::{domain_l0_hash, thread_quiescent_l0_hash, L0DeferredHashArc};
-use antimatter_arc::spectral_v2::{domain_v2, thread_quiescent_v2, SpectralArcV2};
-use antimatter_arc::spectral_v3::{domain_v3, thread_quiescent_v3, SpectralArcV3};
-use antimatter_arc::spectral_v4::{domain_v4, thread_quiescent_v4, SpectralArcV4};
+use antimatter_benchmarks::ring::spsc_channel;
+use antimatter_benchmarks::sota_l0_hash::{domain_l0_hash, thread_quiescent_l0_hash, L0DeferredHashArc};
+use antimatter_benchmarks::spectral_v2::{domain_v2, thread_quiescent_v2, SpectralArcV2};
+use antimatter_benchmarks::spectral_v3::{domain_v3, thread_quiescent_v3, SpectralArcV3};
+use antimatter_benchmarks::spectral_v4::{domain_v4, thread_quiescent_v4, SpectralArcV4};
 use std::hint::black_box;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Barrier};

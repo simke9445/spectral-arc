@@ -9,13 +9,13 @@
 //!   - Deferred RC — 8-byte Tagged Append Log (Deutsch-Bobrow / Levanoni-Petrank / OrcGC)
 //!   - Deferred RC — Per-Thread Fast Open-Addressed FxHash Delta Table
 
-use antimatter_arc::ring::spsc_channel;
-use antimatter_arc::sota::{
+use antimatter_benchmarks::ring::spsc_channel;
+use antimatter_benchmarks::sota::{
     domain_hash, domain_log, thread_quiescent_hash, thread_quiescent_log, BiasedArc,
     DeferredHashArc, DeferredLogArc,
 };
-use antimatter_arc::spectral_v2::{domain_v2, thread_quiescent_v2, SpectralArcV2};
-use antimatter_arc::spectral_v3::{domain_v3, thread_quiescent_v3, SpectralArcV3};
+use antimatter_benchmarks::spectral_v2::{domain_v2, thread_quiescent_v2, SpectralArcV2};
+use antimatter_benchmarks::spectral_v3::{domain_v3, thread_quiescent_v3, SpectralArcV3};
 use arc_swap::ArcSwap;
 use crossbeam_epoch as cb_epoch;
 use haphazard::{AtomicPtr as HazAtomicPtr, HazardPointer};

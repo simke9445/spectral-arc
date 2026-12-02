@@ -2,10 +2,10 @@
 //! - Axis 1: F_{2^31 - 1} 16-byte single-NEON buckets (32 KB/bank), lock-free slab IDs, zero HashMap
 //! - Axis 2: AtomicSpectralArc<T>::load_owned() vs arc-swap 1.9.5::load_full() & load()
 
-use antimatter_arc::ring::spsc_channel;
-use antimatter_arc::sota_l0_hash::{domain_l0_hash, thread_quiescent_l0_hash, L0DeferredHashArc};
-use antimatter_arc::spectral_v4::{domain_v4, thread_quiescent_v4, SpectralArcV4};
-use antimatter_arc::spectral_v5::{
+use antimatter_benchmarks::ring::spsc_channel;
+use antimatter_benchmarks::sota_l0_hash::{domain_l0_hash, thread_quiescent_l0_hash, L0DeferredHashArc};
+use antimatter_benchmarks::spectral_v4::{domain_v4, thread_quiescent_v4, SpectralArcV4};
+use antimatter_benchmarks::spectral_v5::{
     domain_v5, thread_quiescent_v5, AtomicSpectralArc, SpectralArcV5,
 };
 use arc_swap::ArcSwap;
@@ -152,7 +152,7 @@ fn bench_atomic_arcswap_vs_v5() {
         thread_quiescent_v5();
         domain_v5().settle_full();
         assert_eq!(drops.load(Ordering::SeqCst), 1);
-        assert_eq!(domain_v5().count_live_objects(), 0);
+        assert_eq!(spectral_arc::live_objects(), 0);
         (THREADS * OPS_HOT) as f64 / dt / 1e6
     };
 
@@ -256,7 +256,7 @@ fn bench_atomic_arcswap_vs_v5() {
         thread_quiescent_v5();
         domain_v5().settle_full();
         assert_eq!(drops.load(Ordering::SeqCst), swaps + 1);
-        assert_eq!(domain_v5().count_live_objects(), 0);
+        assert_eq!(spectral_arc::live_objects(), 0);
         (((THREADS - 1) * OPS_HOT) as f64 / dt / 1e6, swaps)
     };
 
@@ -342,7 +342,7 @@ fn bench_atomic_arcswap_vs_v5() {
         thread_quiescent_v5();
         domain_v5().settle_full();
         assert_eq!(drops.load(Ordering::SeqCst), 1);
-        assert_eq!(domain_v5().count_live_objects(), 0);
+        assert_eq!(spectral_arc::live_objects(), 0);
         (PAIRS * OPS_XFER) as f64 / dt / 1e6
     };
 
@@ -424,7 +424,7 @@ fn hot_v5() -> f64 {
     drop(shared);
     thread_quiescent_v5();
     domain_v5().settle_full();
-    assert_eq!(domain_v5().count_live_objects(), 0);
+    assert_eq!(spectral_arc::live_objects(), 0);
     (THREADS * OPS_HOT) as f64 / dt / 1e6
 }
 
@@ -620,13 +620,14 @@ fn pool_xfer_v5(pool_size: usize, ops: usize) -> (f64, usize, f64, u64) {
     let dt = t0.elapsed().as_secs_f64();
     stop.store(true, Ordering::Relaxed);
     bg.join().unwrap();
-    let (peak_b, avg_us, ov) = domain_v5().metrics();
+    let m = domain_v5().metrics();
+    let (peak_b, avg_us, ov) = (m.peak_epoch_bytes, m.avg_settle_us, m.overflow_epochs);
     drop(pool);
     thread_quiescent_v5();
     let st = domain_v5().settle_full();
     assert_eq!(st.residual_buckets, 0);
     assert_eq!(drops.load(Ordering::SeqCst), pool_size as u64);
-    assert_eq!(domain_v5().count_live_objects(), 0);
+    assert_eq!(spectral_arc::live_objects(), 0);
     ((PAIRS * ops) as f64 / dt / 1e6, peak_b, avg_us, ov)
 }
 
@@ -698,7 +699,7 @@ fn bench_parallel_new_v5() {
         drop(all);
         thread_quiescent_v5();
         domain_v5().settle_full();
-        assert_eq!(domain_v5().count_live_objects(), 0);
+        assert_eq!(spectral_arc::live_objects(), 0);
         m
     };
 
@@ -776,7 +777,7 @@ fn verify_50k_storm_v5() {
     assert_eq!(st2.residual_buckets, 0);
     assert_eq!(st3.residual_buckets, 0);
     assert_eq!(drops.load(Ordering::SeqCst), TOTAL as u64);
-    assert_eq!(domain_v5().count_live_objects(), 0);
+    assert_eq!(spectral_arc::live_objects(), 0);
     println!(
         "  PASSED in {:.1} ms | Drops: {}/{} | Leaks: 0 | 3-core failures: 0 | Bit-63 fired: {} | chk={:x}",
         t0.elapsed().as_secs_f64() * 1e3,
