@@ -1,4 +1,5 @@
 pub mod checkpoint_v1;
+pub mod field31;
 pub mod field61;
 pub mod field64;
 pub mod ring;
@@ -7,14 +8,19 @@ pub mod sota_l0_hash;
 pub mod spectral_v2;
 pub mod spectral_v3;
 pub mod spectral_v4;
+pub mod spectral_v5;
 
 #[cfg(test)]
 mod integration_tests {
     use crate::spectral_v2::{domain_v2, thread_quiescent_v2, SpectralArcV2};
     use crate::spectral_v3::{domain_v3, thread_quiescent_v3, SpectralArcV3};
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use crate::spectral_v5::{
+        domain_v5, thread_quiescent_v5, AtomicSpectralArc, SpectralArcV5,
+    };
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
     use std::thread;
+    use std::time::Duration;
 
     struct Tracked {
         id: u64,
@@ -124,5 +130,77 @@ mod integration_tests {
         assert_eq!(st_end.residual_buckets, 0);
         assert_eq!(spike_drops.load(Ordering::SeqCst), 10_000);
         assert_eq!(domain_v3().live_objects(), 0);
+    }
+
+    #[test]
+    fn test_v5_atomic_concurrent_swap_quarantine_and_zero_leaks() {
+        // 1 writer swaps 5,000 brand-new objects into AtomicSpectralArc while 8 reader threads
+        // hammer `load_owned()`, verify payload invariants, and a background settler reclaims
+        // every 200us — proving zero UAF, zero leaks, and 5,001/5,001 exact drops!
+        let drops = Arc::new(AtomicU64::new(0));
+        let atomic = Arc::new(AtomicSpectralArc::from_pointee(Tracked {
+            id: 0xABCD_0000,
+            drops: Arc::clone(&drops),
+        }));
+        let stop = Arc::new(AtomicBool::new(false));
+
+        let mut readers = Vec::new();
+        for _ in 0..8 {
+            let a = Arc::clone(&atomic);
+            let s = Arc::clone(&stop);
+            readers.push(thread::spawn(move || {
+                let mut reads = 0u64;
+                while !s.load(Ordering::Relaxed) {
+                    let owned = a.load_owned();
+                    assert_eq!(owned.id & 0xFFFF_0000, 0xABCD_0000, "corrupted/UAF payload!");
+                    reads += 1;
+                    drop(owned);
+                }
+                thread_quiescent_v5();
+                reads
+            }));
+        }
+
+        let stop_bg = Arc::clone(&stop);
+        let settler = thread::spawn(move || {
+            while !stop_bg.load(Ordering::Relaxed) {
+                thread::sleep(Duration::from_micros(250));
+                let st = domain_v5().settle_epoch();
+                assert_eq!(st.residual_buckets, 0, "v5 residual during swap stress!");
+            }
+        });
+
+        const SWAPS: u64 = 5_000;
+        for i in 1..=SWAPS {
+            let next = SpectralArcV5::new(Tracked {
+                id: 0xABCD_0000 | (i & 0xFFFF),
+                drops: Arc::clone(&drops),
+            });
+            let old = atomic.swap(next);
+            assert_eq!(old.id & 0xFFFF_0000, 0xABCD_0000);
+            drop(old);
+            if i % 64 == 0 {
+                thread::yield_now();
+            }
+        }
+
+        stop.store(true, Ordering::Relaxed);
+        let mut total_reads = 0u64;
+        for r in readers {
+            total_reads += r.join().unwrap();
+        }
+        settler.join().unwrap();
+        assert!(total_reads > 1_000);
+
+        drop(atomic);
+        thread_quiescent_v5();
+        let st = domain_v5().settle_full();
+        assert_eq!(st.residual_buckets, 0);
+        assert_eq!(
+            drops.load(Ordering::SeqCst),
+            SWAPS + 1,
+            "every swapped object must be dropped exactly once"
+        );
+        assert_eq!(domain_v5().count_live_objects(), 0, "zero leaked objects");
     }
 }
