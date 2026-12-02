@@ -185,6 +185,8 @@ mod integration_tests {
         }
 
         stop.store(true, Ordering::Relaxed);
+        // Mark writer thread quiescent before joining settler so settler never waits on us!
+        thread_quiescent_v5();
         let mut total_reads = 0u64;
         for r in readers {
             total_reads += r.join().unwrap();

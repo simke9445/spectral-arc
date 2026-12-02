@@ -259,7 +259,7 @@ impl Default for SpectralBankV5 {
 }
 
 impl SpectralBankV5 {
-    /// Update BOTH bipartite 16-byte buckets using ONE single 128-bit NEON register for `vals`!
+    /// Update BOTH bipartite 16-byte buckets using ONE single 128-bit SIMD register for `vals`!
     #[inline(always)]
     fn add_pair(&mut self, h1: usize, h2: usize, vals: [u32; 4]) {
         #[cfg(target_arch = "aarch64")]
@@ -276,7 +276,21 @@ impl SpectralBankV5 {
             let s2 = vaddq_u32(vld1q_u32(b2), v);
             vst1q_u32(b2, vsraq_n_u32(vandq_u32(s2, q), s2, 31));
         }
-        #[cfg(not(target_arch = "aarch64"))]
+        #[cfg(target_arch = "x86_64")]
+        unsafe {
+            use core::arch::x86_64::*;
+            let q = _mm_set1_epi32(Q31 as i32);
+            let v = _mm_loadu_si128(vals.as_ptr() as *const __m128i);
+
+            let b1 = self.buckets.get_unchecked_mut(h1).s.as_mut_ptr() as *mut __m128i;
+            let s1 = _mm_add_epi32(_mm_load_si128(b1), v);
+            _mm_store_si128(b1, _mm_add_epi32(_mm_and_si128(s1, q), _mm_srli_epi32(s1, 31)));
+
+            let b2 = self.buckets.get_unchecked_mut(h2).s.as_mut_ptr() as *mut __m128i;
+            let s2 = _mm_add_epi32(_mm_load_si128(b2), v);
+            _mm_store_si128(b2, _mm_add_epi32(_mm_and_si128(s2, q), _mm_srli_epi32(s2, 31)));
+        }
+        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
         unsafe {
             self.buckets.get_unchecked_mut(h1).add_powers(vals);
             self.buckets.get_unchecked_mut(h2).add_powers(vals);
@@ -329,6 +343,7 @@ struct SettlerMetricsV5 {
     peak_epoch_bytes: usize,
     total_settle_ns: u64,
     timed_epochs: u64,
+    settle_samples_us: Vec<f64>,
     overflow_epochs: u64,
     quarantine: Vec<(u32, u64)>,
     pending_recycle: Vec<u32>,
@@ -356,6 +371,7 @@ pub fn domain_v5() -> &'static DomainV5 {
             peak_epoch_bytes: 0,
             total_settle_ns: 0,
             timed_epochs: 0,
+            settle_samples_us: Vec::new(),
             overflow_epochs: 0,
             quarantine: Vec::new(),
             pending_recycle: Vec::with_capacity(ID_BATCH_SIZE as usize),
@@ -720,6 +736,35 @@ pub fn thread_quiescent_v5() {
     }
 }
 
+/// Zero-boilerplate helper: marks the current thread quiescent while running a blocking
+/// operation (syscall, mutex wait, channel park, sleep). Re-entering active mode on the
+/// next `clone`/`drop`/`load_owned` is automatic via the cold Dekker path.
+#[inline]
+pub fn quiescent_scope<F, R>(f: F) -> R
+where
+    F: FnOnce() -> R,
+{
+    thread_quiescent_v5();
+    f()
+}
+
+/// RAII handle for an automatic background epoch settler thread. Stops cleanly on Drop.
+pub struct SettlerHandleV5 {
+    stop: Arc<AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for SettlerHandleV5 {
+    fn drop(&mut self) {
+        // Mark the joining thread quiescent so joining the settler can never self-deadlock.
+        thread_quiescent_v5();
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
 unsafe fn drop_box<T>(raw: *mut u8) {
     unsafe { drop(Box::from_raw(raw as *mut ArcBox<T>)) };
 }
@@ -758,7 +803,48 @@ impl<T> SpectralArcV5<T> {
     pub fn id(&self) -> u32 {
         unsafe { (*self.ptr.as_ptr()).id }
     }
+
+    #[inline(always)]
+    pub fn ptr_eq(this: &Self, other: &Self) -> bool {
+        this.ptr == other.ptr
+    }
 }
+
+impl<T> From<T> for SpectralArcV5<T> {
+    #[inline]
+    fn from(data: T) -> Self {
+        Self::new(data)
+    }
+}
+
+impl<T> AsRef<T> for SpectralArcV5<T> {
+    #[inline(always)]
+    fn as_ref(&self) -> &T {
+        self
+    }
+}
+
+impl<T> std::borrow::Borrow<T> for SpectralArcV5<T> {
+    #[inline(always)]
+    fn borrow(&self) -> &T {
+        self
+    }
+}
+
+impl<T: std::fmt::Debug> std::fmt::Debug for SpectralArcV5<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&**self, f)
+    }
+}
+
+impl<T: PartialEq> PartialEq for SpectralArcV5<T> {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        Self::ptr_eq(self, other) || **self == **other
+    }
+}
+
+impl<T: Eq> Eq for SpectralArcV5<T> {}
 
 impl<T> Deref for SpectralArcV5<T> {
     type Target = T;
@@ -876,11 +962,30 @@ pub struct SettleStatsV5 {
 }
 
 impl DomainV5 {
+    /// Start an automatic background epoch settler thread (e.g. `Duration::from_millis(1)`).
+    /// Drops/joins cleanly when the returned `SettlerHandleV5` is dropped.
+    pub fn spawn_settler(&'static self, interval: std::time::Duration) -> SettlerHandleV5 {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let handle = std::thread::spawn(move || {
+            while !stop_bg.load(Ordering::Relaxed) {
+                std::thread::sleep(interval);
+                let st = self.settle_epoch();
+                debug_assert_eq!(st.residual_buckets, 0);
+            }
+        });
+        SettlerHandleV5 {
+            stop,
+            handle: Some(handle),
+        }
+    }
+
     pub fn reset_metrics(&self) {
         let mut st = self.settler.lock().unwrap();
         st.peak_epoch_bytes = 0;
         st.total_settle_ns = 0;
         st.timed_epochs = 0;
+        st.settle_samples_us.clear();
         st.overflow_epochs = 0;
     }
 
@@ -892,6 +997,25 @@ impl DomainV5 {
             (st.total_settle_ns as f64 / st.timed_epochs as f64) / 1e3
         };
         (st.peak_epoch_bytes, avg_us, st.overflow_epochs)
+    }
+
+    /// Returns `(peak_bytes, avg_us, p99_us, max_us, overflow_epochs)`.
+    pub fn detailed_metrics(&self) -> (usize, f64, f64, f64, u64) {
+        let st = self.settler.lock().unwrap();
+        let avg_us = if st.timed_epochs == 0 {
+            0.0
+        } else {
+            (st.total_settle_ns as f64 / st.timed_epochs as f64) / 1e3
+        };
+        let mut s = st.settle_samples_us.clone();
+        s.sort_by(|a, b| a.total_cmp(b));
+        let p99 = if s.is_empty() {
+            0.0
+        } else {
+            s[((s.len() - 1) * 99) / 100]
+        };
+        let max = s.last().copied().unwrap_or(0.0);
+        (st.peak_epoch_bytes, avg_us, p99, max, st.overflow_epochs)
     }
 
     /// Count exact live objects by scanning allocated slab segments (test/debug helper).
@@ -1071,8 +1195,10 @@ impl DomainV5 {
         st.total_reclaimed += reclaimed as u64;
         st.total_epochs_settled += 1;
         st.live_approx = st.live_approx.saturating_sub(reclaimed);
-        st.total_settle_ns += t_work.elapsed().as_nanos() as u64;
+        let elapsed_ns = t_work.elapsed().as_nanos() as u64;
+        st.total_settle_ns += elapsed_ns;
         st.timed_epochs += 1;
+        st.settle_samples_us.push(elapsed_ns as f64 / 1e3);
 
         SettleStatsV5 {
             decoded_survivors: decoded_count,

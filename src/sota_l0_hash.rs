@@ -11,9 +11,10 @@
 use std::cell::{Cell, UnsafeCell};
 use std::collections::HashMap;
 use std::marker::PhantomData;
+use std::mem::ManuallyDrop;
 use std::ops::Deref;
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 const L0_SIZE: usize = 64;
@@ -137,6 +138,7 @@ struct SettlerMetrics {
     peak_epoch_bytes: usize,
     total_settle_ns: u64,
     timed_epochs: u64,
+    settle_samples_us: Vec<f64>,
     quarantine: Vec<(u64, u64)>,
 }
 
@@ -158,6 +160,7 @@ pub fn domain_l0_hash() -> &'static DomainL0Hash {
             peak_epoch_bytes: 0,
             total_settle_ns: 0,
             timed_epochs: 0,
+            settle_samples_us: Vec::new(),
             quarantine: Vec::new(),
         }),
     })
@@ -216,11 +219,15 @@ impl FastLocalL0H {
     }
 
     #[inline(always)]
-    fn record_unit(&mut self, key: u64, delta: i64) {
+    fn ensure_synced_epoch(&mut self) {
         let g = GLOBAL_EPOCH_L0H.0.load(Ordering::Relaxed);
         if g != self.local_epoch {
             self.sync_epoch();
         }
+    }
+
+    #[inline(always)]
+    fn record_unit_already_synced(&mut self, key: u64, delta: i64) {
         if !self.streaming {
             let idx = Self::l0_index(key);
             let entry = unsafe { self.l0.get_unchecked_mut(idx) };
@@ -234,6 +241,12 @@ impl FastLocalL0H {
                 (*self.active_bank_ptr).add(key, delta);
             }
         }
+    }
+
+    #[inline(always)]
+    fn record_unit(&mut self, key: u64, delta: i64) {
+        self.ensure_synced_epoch();
+        self.record_unit_already_synced(key, delta);
     }
 
     #[inline(never)]
@@ -411,12 +424,73 @@ impl<T> Drop for L0DeferredHashArc<T> {
     }
 }
 
+/// Wait-free owned atomic wrapper for L0DeferredHashArc (giving the non-algebraic stack
+/// the exact same Axis-2 owned atomic load capability for a 100% fair broker comparison!).
+pub struct AtomicL0HashArc<T> {
+    ptr: AtomicPtr<ArcBox<T>>,
+    _marker: PhantomData<T>,
+}
+
+unsafe impl<T: Send + Sync> Send for AtomicL0HashArc<T> {}
+unsafe impl<T: Send + Sync> Sync for AtomicL0HashArc<T> {}
+
+impl<T> AtomicL0HashArc<T> {
+    pub fn from_pointee(data: T) -> Self {
+        let md = ManuallyDrop::new(L0DeferredHashArc::new(data));
+        Self {
+            ptr: AtomicPtr::new(md.ptr.as_ptr()),
+            _marker: PhantomData,
+        }
+    }
+
+    #[inline(always)]
+    pub fn load_owned(&self) -> L0DeferredHashArc<T> {
+        let mut lp = FAST_LOCAL_L0H.with(|c| c.get());
+        if lp.is_null() {
+            lp = init_local_l0h();
+        }
+        unsafe {
+            (*lp).ensure_synced_epoch();
+            let raw = self.ptr.load(Ordering::Acquire);
+            let key = (raw as usize as u64) >> 3;
+            (*lp).record_unit_already_synced(key, 1);
+            L0DeferredHashArc {
+                ptr: NonNull::new_unchecked(raw),
+                _marker: PhantomData,
+            }
+        }
+    }
+
+    #[inline]
+    pub fn store(&self, new_arc: L0DeferredHashArc<T>) {
+        let md = ManuallyDrop::new(new_arc);
+        let old = self.ptr.swap(md.ptr.as_ptr(), Ordering::AcqRel);
+        drop(L0DeferredHashArc {
+            ptr: unsafe { NonNull::new_unchecked(old) },
+            _marker: PhantomData,
+        });
+    }
+}
+
+impl<T> Drop for AtomicL0HashArc<T> {
+    fn drop(&mut self) {
+        let raw = *self.ptr.get_mut();
+        if !raw.is_null() {
+            drop(L0DeferredHashArc {
+                ptr: unsafe { NonNull::new_unchecked(raw) },
+                _marker: PhantomData,
+            });
+        }
+    }
+}
+
 impl DomainL0Hash {
     pub fn reset_metrics(&self) {
         let mut st = self.settler.lock().unwrap();
         st.peak_epoch_bytes = 0;
         st.total_settle_ns = 0;
         st.timed_epochs = 0;
+        st.settle_samples_us.clear();
     }
 
     pub fn metrics(&self) -> (usize, f64) {
@@ -427,6 +501,24 @@ impl DomainL0Hash {
             (st.total_settle_ns as f64 / st.timed_epochs as f64) / 1e3
         };
         (st.peak_epoch_bytes, avg_us)
+    }
+
+    pub fn detailed_metrics(&self) -> (usize, f64, f64, f64) {
+        let st = self.settler.lock().unwrap();
+        let avg_us = if st.timed_epochs == 0 {
+            0.0
+        } else {
+            (st.total_settle_ns as f64 / st.timed_epochs as f64) / 1e3
+        };
+        let mut s = st.settle_samples_us.clone();
+        s.sort_by(|a, b| a.total_cmp(b));
+        let p99 = if s.is_empty() {
+            0.0
+        } else {
+            s[((s.len() - 1) * 99) / 100]
+        };
+        let max = s.last().copied().unwrap_or(0.0);
+        (st.peak_epoch_bytes, avg_us, p99, max)
     }
 
     pub fn live_objects(&self) -> usize {
@@ -516,8 +608,10 @@ impl DomainL0Hash {
         for (key, drop_fn) in to_free {
             unsafe { drop_fn((key << 3) as usize as *mut u8) };
         }
-        st.total_settle_ns += t_work.elapsed().as_nanos() as u64;
+        let elapsed_ns = t_work.elapsed().as_nanos() as u64;
+        st.total_settle_ns += elapsed_ns;
         st.timed_epochs += 1;
+        st.settle_samples_us.push(elapsed_ns as f64 / 1e3);
     }
 
     pub fn settle_full(&self) {

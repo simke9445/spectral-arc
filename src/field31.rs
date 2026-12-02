@@ -133,7 +133,17 @@ impl Bucket31 {
             let r = vsraq_n_u32(vandq_u32(s, q), s, 31);
             vst1q_u32(self.s.as_mut_ptr(), r);
         }
-        #[cfg(not(target_arch = "aarch64"))]
+        #[cfg(target_arch = "x86_64")]
+        unsafe {
+            use core::arch::x86_64::*;
+            let q = _mm_set1_epi32(Q31 as i32);
+            let a = _mm_load_si128(self.s.as_ptr() as *const __m128i);
+            let v = _mm_loadu_si128(vals.as_ptr() as *const __m128i);
+            let s = _mm_add_epi32(a, v);
+            let r = _mm_add_epi32(_mm_and_si128(s, q), _mm_srli_epi32(s, 31));
+            _mm_store_si128(self.s.as_mut_ptr() as *mut __m128i, r);
+        }
+        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
         {
             self.s[0] = add_lazy(self.s[0], vals[0]);
             self.s[1] = add_lazy(self.s[1], vals[1]);
