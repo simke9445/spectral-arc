@@ -1,0 +1,17 @@
+[package]
+name = "antimatter-arc"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+arc-swap = "1.9.5"
+crossbeam-epoch = "0.9.21"
+seize = "0.5.1"
+haphazard = "0.1.8"
+sdd = "4.10.3"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
