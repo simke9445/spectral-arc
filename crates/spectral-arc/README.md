@@ -81,18 +81,21 @@ Conventional `std::sync::Arc<T>` and `arc_swap::ArcSwap::load_full()` bounce an 
 | **50,000-Object Single-Epoch Drop Storm** | Exact Bit-63 Mode 2 spill + reclaim | **5.7 ms** (`50000/50000` drops, `0` leaks) | **0 residual 3-core failures** |
 | **12-Core Zero-Copy Pub/Sub Broker** | `Arc`+`arc-swap`: 8.13 M/s · `L0+Hash`: 38.5 M/s (41 MB, 171 ms max) | **79.95–83.64 M msgs/s · 352.4 KB · 243–281 µs avg / 0.90–1.05 ms max** | **9.8×–10.4× vs `Arc` · 2.1×–2.5×, 116.3× less RAM & 167×–189× lower max settle vs `L0+Hash`** |
 
-### Native Linux `x86_64` (Intel Xeon @ 2.00 GHz, Linux 6.6, SSE2 + AVX2, 2 vCPUs)
+### Linux `x86_64` (AMD EPYC 9V74 Zen 4, AVX2, 4 vCPUs, 12 Threads, GitHub `ubuntu-latest`)
 
-| Workload (Linux `x86_64` Xeon, 2 vCPUs) | Baseline | `spectral-arc` | Speedup / Savings |
+| Workload (Linux `x86_64`, AMD EPYC 9V74) | Baseline | `spectral-arc` | Speedup / Savings |
 |---|---|---:|---:|
-| **1T Uncontended `clone()+drop()`** | `std::sync::Arc`: 14.4–15.7 ns/op | **2.78–4.54 ns/op** | **3.3×–5.2×** |
-| **1T Uncontended `load_owned()+drop()`** | `arc-swap::load_full()`: 29.7–31.4 ns/op | **4.06–7.16 ns/op** | **4.4×–7.3×** |
-| **Hot-12T `load_owned()`** | `arc-swap::load_full()`: 30.7–34.8 Mops/s | **360.3–397.8 Mops/s** | **10.4×–12.9×** |
-| **Active Hot-Reload (11R+1W, 745 swaps)** | `arc-swap::load_full()`: 34.4 Mops/s | **393.6 Mops/s** | **11.4×** |
-| **Xfer-6×6 Cross-Thread Owned Transfer** | `std::Arc`: 5.53 · `L0+FxHash`: 6.83 Mops/s | **22.20 Mops/s** | **4.0× vs `Arc` · 3.25× vs `L0+FxHash`** |
-| **Atomic Load → 6×6 SPSC** | `arc-swap::load_full()`: 1.77 Mops/s | **23.81 Mops/s** | **13.5×** |
-| **Pool1K / Pool64K / Pool256K-6×6** | `L0+FxHash`: 187 µs / 129 ms / **1,346 ms** settle | **105 µs / 180 µs / 179 µs · 416 KB** (`ov: 0`) | **up to 241× less RAM · up to 7,539× faster settle** |
-| **Pub/Sub Broker (14T on 2 vCPUs)** | `L0+FxHash`: 0.41 M/s · 28.7 MB · 766 ms max | **0.62 M/s · 352.4 KB · 181 µs avg / 2.1 ms max** | **1.52× · 81.5× less RAM · 365× lower max settle** |
+| **1T Uncontended `clone()+drop()`** | `std::sync::Arc`: 4.54 ns/op | **2.63–2.73 ns/op** | **1.7×** |
+| **1T Uncontended `load_owned()+drop()`** | `arc-swap::load_full()`: 11.48 ns/op | **2.66–2.68 ns/op** | **4.3×** (`3.2×` vs `sdd::AtomicShared`) |
+| **Hot-12T Shared Read (`clone+drop`)** | `std::sync::Arc`: 29.8–37.5 Mops/s | **885.0–886.7 Mops/s · 26.7 µs settle** | **23.6×–29.7×** |
+| **Hot-12T Shared Read (`load_owned()`)** | `arc-swap::load_full()`: 29.3–29.4 Mops/s | **864.2–1,379.9 Mops/s** | **29.4×–47.0×** |
+| **Active Hot-Reload (11R+1W, 100 µs swaps)** | `arc-swap::load_full()`: 26.9–28.0 Mops/s | **832.3–833.7 Mops/s** | **29.8×–31.0×** (`63.4×` vs `sdd::AtomicShared`) |
+| **Xfer-6×6 Cross-Thread Owned Transfer** | `std::Arc`: 22.17 · `Deferred-FxHash`: 78.73 Mops/s | **117.66 Mops/s** | **5.31× vs `Arc` · 7.70× vs `load_full`** |
+| **Atomic Load → 6×6 SPSC** | `arc-swap::load_full()`: 11.47 Mops/s | **108.17 Mops/s** | **9.4×** |
+| **Pool64K-12T (`sota_bench`)** | `Deferred-FxHash`: 110.9 M/s · 24.6 MB · 106.4 ms | **206.22 Mops/s · 416 KB · 42.8 µs** | **59.2× less RAM · 2,486× faster settle** |
+| **Pool256K-6×6 (`micro_bench`)** | `L0+FxHash`: 5.89 M/s · 98.3 MB · 408.2 ms | **31.48 Mops/s · 416 KB · 110.3 µs** (`ov: 0`) | **5.35× · 236.4× less RAM · 3,700× faster settle** |
+| **12T Parallel `new()` (240K objs)** | `std::sync::Arc::new()`: 22.67 M/s | **59.41 M allocs/s** | **2.62× faster than `std::Arc::new()`** |
+| **12T Zero-Copy Pub/Sub Broker (7.5M Msgs)** | `Arc`+`arc-swap`: 7.69 M/s · `L0+Hash`: 5.13 M/s (41 MB, 376 ms max) | **31.99 M msgs/s · `p99` 26.0 µs · 352.4 KB · 4.02 ms max** | **4.16× vs `Arc` (`136×` lower `p99`) · 6.24×, 116.3× less RAM & 93.4× lower max settle vs `L0+Hash`** |
 
 Charts and full benchmark harnesses live in the [GitHub repository](https://github.com/simke9445/spectral-arc).
 

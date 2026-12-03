@@ -176,14 +176,16 @@ jobs:
           def read_txt(p: Path) -> str:
               return p.read_text(errors="replace") if p.exists() else ""
 
-          def find_line(text: str, needle: str) -> str:
-              for line in text.splitlines():
+          def find_after(text: str, section: str, needle: str) -> str:
+              idx = text.find(section)
+              sub = text[idx:] if idx >= 0 else text
+              for line in sub.splitlines():
                   if needle in line:
                       return line.strip()
               return "N/A"
 
           def extract_mops(line: str) -> str:
-              m = re.search(r"([0-9]+(?:\.[0-9]+)?)\s*M(?:ops/s| routed msgs/sec| allocs/sec)", line)
+              m = re.search(r"([0-9]+(?:\.[0-9]+)?)\s*M(?:ops/s| routed msgs/sec| allocs/s)", line)
               return m.group(0) if m else line
 
           def extract_ns(line: str) -> str:
@@ -198,13 +200,15 @@ jobs:
           mac_pub = read_txt(mac / "pubsub_broker_bench.txt")
 
           rows = [
-              ("1T `SpectralArc` (`sota_bench`)", extract_ns(find_line(lin_sota, "spectral-arc::SpectralArc")), extract_ns(find_line(mac_sota, "spectral-arc::SpectralArc"))),
-              ("1T `load_owned()` (`sota_bench`)", extract_ns(find_line(lin_sota, "spectral-arc::load_owned()")), extract_ns(find_line(mac_sota, "spectral-arc::load_owned()"))),
-              ("Hot Shared Read `SpectralArc`", extract_mops(find_line(lin_micro, "spectral-arc::SpectralArc")), extract_mops(find_line(mac_micro, "spectral-arc::SpectralArc"))),
-              ("Hot Shared Read `load_owned()`", extract_mops(find_line(lin_micro, "spectral-arc::load_owned()")), extract_mops(find_line(mac_micro, "spectral-arc::load_owned()"))),
-              ("Active Hot-Reload `load_owned()`", extract_mops(find_line(lin_sota, "spectral-arc Atomic::load_owned()")), extract_mops(find_line(mac_sota, "spectral-arc Atomic::load_owned()"))),
-              ("Atomic Load -> SPSC", extract_mops(find_line(lin_micro, "spectral-arc::load_owned() -> SPSC")), extract_mops(find_line(mac_micro, "spectral-arc::load_owned() -> SPSC"))),
-              ("Pool256K `spectral-arc`", find_line(lin_micro, "Pool256K") if "Pool256K" in lin_micro else "see micro_bench.txt", find_line(mac_micro, "Pool256K") if "Pool256K" in mac_micro else "see micro_bench.txt"),
+              ("1T `SpectralArc` (`sota_bench`)", extract_ns(find_after(lin_sota, "SINGLE-THREAD", "spectral-arc::SpectralArc")), extract_ns(find_after(mac_sota, "SINGLE-THREAD", "spectral-arc::SpectralArc"))),
+              ("1T `load_owned()` (`sota_bench`)", extract_ns(find_after(lin_sota, "SINGLE-THREAD", "spectral-arc::load_owned()")), extract_ns(find_after(mac_sota, "SINGLE-THREAD", "spectral-arc::load_owned()"))),
+              ("Hot Shared Read `SpectralArc`", extract_mops(find_after(lin_sota, "HOT-", "spectral-arc::SpectralArc")), extract_mops(find_after(mac_sota, "HOT-", "spectral-arc::SpectralArc"))),
+              ("Hot Shared Read `load_owned()` (`micro_bench`)", extract_mops(find_after(lin_micro, "[A] Hot-", "AtomicSpectralArc::load_owned()")), extract_mops(find_after(mac_micro, "[A] Hot-", "AtomicSpectralArc::load_owned()"))),
+              ("Active Hot-Reload `load_owned()`", extract_mops(find_after(lin_sota, "ACTIVE HOT-RELOAD", "spectral-arc Atomic::load_owned()")), extract_mops(find_after(mac_sota, "ACTIVE HOT-RELOAD", "spectral-arc Atomic::load_owned()"))),
+              ("Xfer Cross-Core `SpectralArc`", extract_mops(find_after(lin_sota, "CROSS-THREAD OWNED TRANSFER", "spectral-arc::SpectralArc")), extract_mops(find_after(mac_sota, "CROSS-THREAD OWNED TRANSFER", "spectral-arc::SpectralArc"))),
+              ("Atomic Load -> SPSC", extract_mops(find_after(lin_micro, "[C] Atomic Load", "AtomicSpectralArc::load_owned()")), extract_mops(find_after(mac_micro, "[C] Atomic Load", "AtomicSpectralArc::load_owned()"))),
+              ("Pool256K `spectral-arc`", find_after(lin_micro, "[Pool256K", "spectral-arc"), find_after(mac_micro, "[Pool256K", "spectral-arc")),
+              ("Parallel `new()` (240K objs)", extract_mops(find_after(lin_micro, "PARALLEL ALLOCATION", "SpectralArc::new()")), extract_mops(find_after(mac_micro, "PARALLEL ALLOCATION", "SpectralArc::new()"))),
           ]
 
           out = [
