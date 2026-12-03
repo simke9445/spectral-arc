@@ -1,8 +1,11 @@
 //! # `spectral-arc`
 //!
-//! Zero-atomic, constant-L1-space concurrent reference-counted smart pointers powered by
-//! **Mersenne GF(2³¹ − 1) Bipartite 2-Hash Degree-2 Berlekamp–Massey Peeling**
-//! and wait-free owned atomic loads.
+//! Fast, lock-free `std::sync::Arc` and `arc-swap` alternative for high-throughput Rust backends —
+//! zero-atomic `clone()`/`drop()`, wait-free owned `load_owned()` across threads, channels, and
+//! `async`/`.await`, and a fixed 32 KB/core L1 memory footprint (zero runtime dependencies).
+//!
+//! Internally powered by Mersenne GF(2³¹ − 1) bipartite 2-hash Degree-2 Berlekamp–Massey peeling
+//! with ARM64 NEON / x86_64 SSE2+AVX2 SIMD acceleration and 1-epoch quarantine.
 //!
 //! ## Core Primitives
 //!

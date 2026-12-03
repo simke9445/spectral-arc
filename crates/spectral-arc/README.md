@@ -1,16 +1,24 @@
 # `spectral-arc`
 
-Zero-atomic, constant-L1-space concurrent reference-counted smart pointers via Mersenne GF(2³¹ − 1) Degree-2 Berlekamp–Massey peeling and wait-free owned atomic loads.
+Fast, lock-free `std::sync::Arc` and `arc-swap` alternative for high-throughput Rust backends — zero-atomic `clone()`/`drop()`, wait-free owned `load_owned()` across threads, channels, and `async`/`.await`, and a fixed 32 KB/core L1 memory footprint.
 
+[![Crates.io](https://img.shields.io/crates/v/spectral-arc.svg)](https://crates.io/crates/spectral-arc)
+[![docs.rs](https://docs.rs/spectral-arc/badge.svg)](https://docs.rs/spectral-arc)
 [![CI & Formal Verification](https://github.com/simke9445/spectral-arc/actions/workflows/ci.yml/badge.svg)](https://github.com/simke9445/spectral-arc/actions/workflows/ci.yml)
 [![Dependencies: 0](https://img.shields.io/badge/dependencies-0-3fdd8c)](#)
 [![MSRV: 1.85](https://img.shields.io/badge/MSRV-1.85-informational)](#)
 [![License: MIT](https://img.shields.io/badge/license-MIT-informational)](LICENSE.md)
 
-`spectral-arc` provides two 8-byte smart pointers with **zero runtime dependencies** (MSRV 1.85, first-class ARM64 NEON and Linux/macOS `x86_64` SSE2 + runtime/compile-time AVX2 support):
+`spectral-arc` eliminates `Arc` refcount cache-line bouncing and `ArcSwap::load_full()` contention with **zero runtime dependencies** (MSRV 1.85, first-class ARM64 NEON and Linux/macOS `x86_64` SSE2 + runtime/compile-time AVX2 support):
 
-- **`SpectralArc<T>`** — an 8-byte `Arc<T>` replacement whose `clone()` and `drop()` execute **zero atomic RMWs**, **zero memory fences**, and stay inside a **fixed 32 KB L1-resident per-core footprint** regardless of how many distinct objects stream through the system.
-- **`AtomicSpectralArc<T>`** — an 8-byte atomically swappable container providing **`load_owned()`**: a wait-free owned load returning a full `SpectralArc<T>` (`Send + Sync`, freely movable across threads, channels, and `.await` points) with **zero atomic RMWs** and **zero cache-line bouncing**.
+- **`SpectralArc<T>`** — an 8-byte `Arc<T>` alternative (`Clone + Deref + Send + Sync`) whose `clone()` and `drop()` execute **zero atomic RMWs**, **zero memory fences**, and stay inside a **fixed 32 KB L1-resident per-core footprint** regardless of how many distinct objects stream through your service.
+- **`AtomicSpectralArc<T>`** — an 8-byte lock-free swappable pointer (`ArcSwap` / RCU alternative) providing **`load_owned()`**: a wait-free owned load returning a full `SpectralArc<T>` (`Send + Sync`, freely movable across threads, channels, and `.await` points) with **zero atomic RMWs** and **zero cache-line bouncing**.
+
+## Common Backend Use Cases
+
+- **Hot-reloaded config, routing tables & feature flags (`Tokio` / `Axum` / `Tonic`)**: grab owned `SpectralArc<Config>` snapshots via `AtomicSpectralArc::load_owned()` and hold them across `.await` points or spawned tasks without `ArcSwap::load_full()` contention.
+- **Zero-copy Pub/Sub brokers, WebSocket fan-out & market-data pipelines**: clone and transfer owned `SpectralArc<Frame>` handles across channels with constant ~350 KB reclamation RAM and sub-millisecond settle pauses.
+- **Read-heavy hot-key caches (`DashMap<K, SpectralArc<V>>`)**: avoid single-core refcount bottlenecks on popular keys (JWKS signing keys, ML feature vectors, trending catalog entries).
 
 ---
 

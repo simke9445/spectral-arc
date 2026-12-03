@@ -1,37 +1,45 @@
 # `spectral-arc`
 
-Zero-atomic, constant-L1-space concurrent reference-counted smart pointers for Rust, built on Mersenne $\mathbb{F}_{2^{31}-1}$ Degree-2 Berlekamp–Massey peeling and wait-free owned atomic loads.
+Fast, lock-free `std::sync::Arc` and `arc-swap` alternative for high-throughput Rust backends — zero-atomic `clone()`/`drop()`, wait-free owned `load_owned()` across threads, channels, and `async`/`.await`, and a fixed 32 KB/core L1 memory footprint.
 
+[![Crates.io](https://img.shields.io/crates/v/spectral-arc.svg)](https://crates.io/crates/spectral-arc)
+[![docs.rs](https://docs.rs/spectral-arc/badge.svg)](https://docs.rs/spectral-arc)
 [![CI & Formal Verification](https://github.com/simke9445/spectral-arc/actions/workflows/ci.yml/badge.svg)](https://github.com/simke9445/spectral-arc/actions/workflows/ci.yml)
 [![Dependencies: 0](https://img.shields.io/badge/dependencies-0-3fdd8c)](#)
 [![MSRV: 1.85](https://img.shields.io/badge/MSRV-1.85-informational)](#)
 [![License: MIT](https://img.shields.io/badge/license-MIT-informational)](LICENSE.md)
 
-`spectral-arc` provides two 8-byte smart pointers with **zero runtime dependencies** (Rust 1.85+, first-class ARM64 NEON and `x86_64` SSE2 + runtime/compile-time AVX2 support, plus portable scalar fallback):
+`spectral-arc` eliminates `Arc` refcount cache-line bouncing and `ArcSwap::load_full()` contention with **zero runtime dependencies** (Rust 1.85+, ARM64 NEON and `x86_64` SSE2/AVX2 SIMD, plus portable scalar fallback):
 
-- **`SpectralArc<T>`** — an 8-byte `Arc<T>` alternative whose `clone()` and `drop()` execute **zero atomic RMWs** and **zero memory fences**, staying inside a fixed **32 KB per-core L1-resident sketch** regardless of how many distinct objects stream through the system.
-- **`AtomicSpectralArc<T>`** — an 8-byte atomically swappable pointer providing **`load_owned()`**: a wait-free owned load returning a full `SpectralArc<T>` (`Send + Sync`, freely movable across threads, channels, and `.await` boundaries) with zero atomic RMWs and zero cache-line bouncing.
+- **`SpectralArc<T>`** — an 8-byte `Arc<T>` alternative (`Clone + Deref + Send + Sync`) whose `clone()` and `drop()` execute **zero atomic RMWs** and **zero memory fences**, staying inside a fixed **32 KB per-core L1 sketch** regardless of how many distinct objects stream through your service.
+- **`AtomicSpectralArc<T>`** — an 8-byte lock-free swappable pointer (`ArcSwap` / RCU alternative) providing **`load_owned()`**: a wait-free owned load returning a full `SpectralArc<T>` that can cross threads, channels, and `.await` points with zero atomic contention.
 
 ---
 
-## Why `spectral-arc` Exists
+## Common Backend Use Cases
 
-High-throughput concurrent Rust services hit two well-known walls when sharing owned immutable data across cores (routing tables, pub/sub frames, caches, configuration snapshots):
+- **Hot-reloaded config, routing tables & feature flags (`Tokio` / `Axum` / `Tonic`):** Readers call `AtomicSpectralArc::load_owned()` per request and hold an owned snapshot across `.await` points or spawned tasks while a background task swaps new configs lock-free — without `ArcSwap::load_full()` atomic contention.
+- **Zero-copy Pub/Sub brokers, WebSocket broadcast & market-data fan-out:** Publishers `clone()` immutable `SpectralArc<Frame>` payloads and send them over channels to subscriber cores; cross-core `+1`/`-1` pairs cancel automatically at epoch settlement in constant L1 RAM (~350 KB total even at 130K+ frames/sec).
+- **Read-heavy in-memory caches with hot keys (`DashMap<K, SpectralArc<V>>`):** Prevents celebrity/hot keys (JWKS auth keys, trending items, ML feature vectors) from turning a multi-core cache into a single-core refcount bottleneck.
+- **Multi-stage lock-free pipelines:** Pass owned immutable snapshots across thread pools and SPSC/MPMC queues where scoped guards (`crossbeam-epoch`, `seize`, `arc-swap::load()`) cannot be stored or sent.
 
-1. **Atomic refcount contention (`std::sync::Arc`, `arc-swap::load_full`)**: every `clone()` and `drop()` executes an atomic read-modify-write on the same cache line, bouncing it across cores via MESI/MOESI coherence traffic and capping multi-core throughput around ~8–14 Mops/s on 12 cores.
-2. **Deferred hash-map bloat (per-thread delta logs / hash tables)**: deferring refcount updates to per-thread hash maps removes hot-path atomics, but under high-cardinality streaming (tens or hundreds of thousands of distinct objects per epoch), per-thread tables grow to tens or hundreds of megabytes and induce 100+ ms settle pauses.
+### How It Compares to Standard Rust Alternatives
 
-Scoped epoch/hazard guards (`arc-swap::load`, `crossbeam-epoch`, `seize`, `sdd::Guard`, `haphazard`) avoid refcount contention, but tie lifetime to a thread-local guard that cannot be sent across channels or held across `.await` points.
-
-`spectral-arc` eliminates both walls for **full owned handles**: transient `clone()` / `drop()` pairs across different cores cancel algebraically inside a fixed 32 KB SIMD Invertible Bloom Sketch over $\mathbb{F}_{2^{31}-1}$, keeping memory $O(1)$ per core and settle pauses around ~100 µs.
+| Crate / Primitive | Owned `Send + Sync` (channels & `.await`) | Zero-atomic hot path | Wait-free atomic swap/load | Bounded $O(1)$ streaming RAM | Drop timing |
+|---|---|---|---|---|---|
+| `std::sync::Arc` | Yes | No (atomic RMW per clone/drop) | No | Yes | Immediate |
+| `arc-swap::load()` | No (scoped guard) | Mostly | Yes | Yes | Immediate / brief defer |
+| `arc-swap::load_full()` | Yes | No (atomic RMW on inner `Arc`) | Yes | Yes | Immediate |
+| `crossbeam-epoch` / `seize` | No (scoped guard) | Yes | Yes | Depends on retire rate | Deferred (1–2 epochs) |
+| **`spectral-arc`** | **Yes** | **Yes (0 atomics, 0 fences)** | **Yes (`load_owned()`)** | **Yes (32 KB/core L1)** | **Deferred (1–2 epochs)** |
 
 ### When to Use — and When Not to Use
 
 | Use `spectral-arc` when... | Stick with `std::sync::Arc` or scoped guards when... |
 |---|---|
-| Multiple threads frequently `clone()`/`drop()` shared immutable objects or pass owned handles across channels / async tasks | Objects hold scarce OS resources (file descriptors, locks, sockets) that must run `Drop` synchronously on the last `drop()` |
-| Readers hot-reload configuration or routing tables via `AtomicSpectralArc::load_owned()` and need owned `Send + Sync` handles | Worker threads block indefinitely without calling `quiescent()` / `quiescent_scope(...)` |
-| High-cardinality streaming workloads (10K–256K+ distinct objects/epoch) cause deferred hash maps to blow up in RAM or tail settle latency | Read access is purely synchronous within one function frame (a scoped guard like `arc-swap::load()` or `seize` needs no epoch reclamation of owned handles) |
+| Multiple threads frequently `clone()`/`drop()` shared immutable objects or pass owned handles across channels / async `.await` tasks | Objects hold scarce OS resources (`File`, `TcpStream`, locks) that must run `Drop` synchronously on the last `drop()` |
+| Readers hot-reload configuration or routing tables via `AtomicSpectralArc::load_owned()` and need owned `Send + Sync` handles | Typical DB/IO-bound CRUD services where `Arc::clone()` contention does not appear in CPU profiles |
+| High-cardinality streaming workloads (10K–256K+ distinct objects/epoch) cause deferred hash maps to blow up in RAM or tail settle latency | Read access is purely synchronous within one function frame (use `arc-swap::load()` or `seize`) or threads block indefinitely without calling `quiescent()` / `quiescent_scope(...)` |
 
 ---
 
