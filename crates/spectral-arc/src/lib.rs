@@ -49,7 +49,7 @@
 //! - **Cooperative quiescence:** threads that park or block on long I/O should call [`quiescent`]
 //!   or wrap blocking waits in [`quiescent_scope`] so epoch settlement does not wait on them.
 //! - **Churn overflow fallback:** bulk drop storms and symmetric disjoint churn are detected by
-//!   Mode 1's 60-lane linear-counting guard and switched to an exact Mode 2 map via Bit 63 of
+//!   Mode 1's 124-lane linear-counting guard and switched to an exact Mode 2 map via Bit 63 of
 //!   the global epoch word. Any extreme simultaneous burst exceeding the 3-core boundary within
 //!   one un-synced window is explicitly reported in [`SettleStats::residual_buckets`].
 

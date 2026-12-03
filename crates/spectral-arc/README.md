@@ -1,10 +1,6 @@
 # spectral-arc
 
-[![Crates.io](https://img.shields.io/crates/v/spectral-arc.svg)](https://crates.io/crates/spectral-arc)
-[![docs.rs](https://docs.rs/spectral-arc/badge.svg)](https://docs.rs/spectral-arc)
-[![CI](https://github.com/simke9445/spectral-arc/actions/workflows/ci.yml/badge.svg)](https://github.com/simke9445/spectral-arc/actions/workflows/ci.yml)
-[![MSRV: 1.85](https://img.shields.io/badge/MSRV-1.85-informational)](#)
-[![License: MIT](https://img.shields.io/badge/license-MIT-informational)](LICENSE.md)
+[![Crates.io](https://img.shields.io/crates/v/spectral-arc.svg)](https://crates.io/crates/spectral-arc) [![docs.rs](https://docs.rs/spectral-arc/badge.svg)](https://docs.rs/spectral-arc) [![CI](https://github.com/simke9445/spectral-arc/actions/workflows/ci.yml/badge.svg)](https://github.com/simke9445/spectral-arc/actions/workflows/ci.yml) [![MSRV: 1.85](https://img.shields.io/badge/MSRV-1.85-informational)](#) [![License: MIT](https://img.shields.io/badge/license-MIT-informational)](LICENSE.md)
 
 Reference-counted smart pointers for Rust with zero atomics on `clone()` and `drop()`, wait-free owned atomic loads, and fixed 32 KB/thread memory. Zero runtime dependencies, MSRV 1.85.
 
@@ -66,7 +62,11 @@ let _ = settle_full();
 
 ## Benchmarks
 
-Charts and full harnesses live in the [GitHub repository](https://github.com/simke9445/spectral-arc).
+![Throughput and single-thread latency benchmarks](https://raw.githubusercontent.com/simke9445/spectral-arc/main/docs/charts/hero_throughput.svg)
+
+![Fixed 416 KB memory and sub-150 microsecond settle pause comparison](https://raw.githubusercontent.com/simke9445/spectral-arc/main/docs/charts/memory_and_settle.svg)
+
+![12-core zero-copy Pub/Sub broker comparison](https://raw.githubusercontent.com/simke9445/spectral-arc/main/docs/charts/pubsub_broker.svg)
 
 ### Apple M3 Pro (12 cores, aarch64 NEON, `-C target-cpu=native`, LTO fat)
 
@@ -103,13 +103,15 @@ Charts and full harnesses live in the [GitHub repository](https://github.com/sim
 
 ## How it works
 
+![Architecture: zero-atomic hot path and algebraic epoch reclamation](https://raw.githubusercontent.com/simke9445/spectral-arc/main/docs/charts/architecture_pipeline.svg)
+
 Each thread keeps a 64-byte thread-local header (`HotTls`) checked against a single relaxed load of `GLOBAL_EPOCH_WORD`. Hot repeated access to one object stays in a single-slot register cache (Mode 0, bit-packed 20-bit counter + guard bit). Small working sets spill into a 64-entry direct-mapped L0 cache; after 32 consecutive misses, the thread switches to Mode 1 and writes directly into a 32 KB per-thread sketch (2,048 16-byte buckets).
 
 Each bucket stores four 32-bit Newton power sums `[S0, S1, S2, S3]` mod `(2³¹ − 1)`, which fits in one 128-bit SIMD register (`uint32x4_t` on NEON, `__m128i` on SSE2). Object creation precomputes `[1, id, id², id³]` once in the allocation header; `clone()` adds that vector to two buckets and `drop()` subtracts it. Epochs double-buffer two banks per thread behind a Dekker barrier. At `settle_epoch()`, the settler merges all threads' retired banks with 256-bit AVX2 or 128-bit NEON loops. Any object cloned on one core and dropped on another in the same epoch sums to zero and disappears before decoding.
 
 Surviving buckets are peeled using Degree-1 and Degree-2 Berlekamp–Massey decoding. Even if two distinct survivors collide with opposite signs (`d1 + d2 = 0` so `S0 = 0`), the Hankel determinant `H₂ = S₀·S₂ − S₁² = −S₁² ≠ 0` still yields the quadratic locator polynomial, whose roots come out in 29 squarings (`√D = D^(2²⁹) mod (2³¹ − 1)`). This moves capacity from the 2-core wall to the 3-core threshold (~3,430 net survivors in 32 KB). Rare sub-threshold 3-cores (e.g. triple parallel edges or `K₃,₃`) fall back to full-column-rank Gaussian elimination over GF(2³¹ − 1).
 
-To handle bulk drop storms and symmetric disjoint churn (`+N` clones on set `A`, `-N` drops on disjoint set `B`), Mode 1 samples distinct non-zero bucket occupancy across 60 randomized `s[1]` lanes. If density crosses threshold, Bit 63 of `GLOBAL_EPOCH_WORD` flips threads into an exact Mode 2 map (`FastDeltaMap31`) with no extra hot-path load. Objects whose reconciled count hits zero in epoch `E` wait in quarantine through epoch `E + 1` before physical `Drop` and slab reuse.
+To handle bulk drop storms and symmetric disjoint churn (`+N` clones on set `A`, `-N` drops on disjoint set `B`), Mode 1 samples distinct non-zero bucket occupancy across 124 randomized `s[1]` lanes. If density crosses threshold, Bit 63 of `GLOBAL_EPOCH_WORD` flips threads into an exact Mode 2 map (`FastDeltaMap31`) with no extra hot-path load. Objects whose reconciled count hits zero in epoch `E` wait in quarantine through epoch `E + 1` before physical `Drop` and slab reuse.
 
 ## Verification
 

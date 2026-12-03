@@ -27,7 +27,7 @@
 <text x="484" y="128" fill="#f2f5f9" font-family="Geist, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="600">Mode 1 · 32 KB sketch</text>
 <text x="484" y="145" fill="#3fdd8c" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5">O(1) L1 RAM</text>
 <text x="484" y="166" fill="#b7c1ce" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10">2,048 × 16B Mersenne buckets</text>
-<text x="484" y="182" fill="#8b96a5" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10">NEON / SSE2 + 60-lane A2</text>
+<text x="484" y="182" fill="#8b96a5" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10">NEON / SSE2 + 124-lane A2</text>
 <rect x="708" y="108" width="184" height="86" rx="6" fill="#151a23" stroke="#3a4557" stroke-width="1"/>
 <text x="720" y="128" fill="#f2f5f9" font-family="Geist, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="600">Mode 2 · Bit-63 spill</text>
 <text x="720" y="145" fill="#8b96a5" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5">Exact fallback</text>

@@ -1,10 +1,6 @@
 # spectral-arc
 
-[![Crates.io](https://img.shields.io/crates/v/spectral-arc.svg)](https://crates.io/crates/spectral-arc)
-[![docs.rs](https://docs.rs/spectral-arc/badge.svg)](https://docs.rs/spectral-arc)
-[![CI](https://github.com/simke9445/spectral-arc/actions/workflows/ci.yml/badge.svg)](https://github.com/simke9445/spectral-arc/actions/workflows/ci.yml)
-[![MSRV: 1.85](https://img.shields.io/badge/MSRV-1.85-informational)](#)
-[![License: MIT](https://img.shields.io/badge/license-MIT-informational)](LICENSE.md)
+[![Crates.io](https://img.shields.io/crates/v/spectral-arc.svg)](https://crates.io/crates/spectral-arc) [![docs.rs](https://docs.rs/spectral-arc/badge.svg)](https://docs.rs/spectral-arc) [![CI](https://github.com/simke9445/spectral-arc/actions/workflows/ci.yml/badge.svg)](https://github.com/simke9445/spectral-arc/actions/workflows/ci.yml) [![MSRV: 1.85](https://img.shields.io/badge/MSRV-1.85-informational)](#) [![License: MIT](https://img.shields.io/badge/license-MIT-informational)](LICENSE.md)
 
 Reference-counted smart pointers for Rust with zero atomics on `clone()` and `drop()`, wait-free owned atomic loads, and fixed 32 KB/thread memory. Zero runtime dependencies, MSRV 1.85.
 
@@ -126,7 +122,7 @@ Each bucket stores four 32-bit Newton power sums $[S_0, S_1, S_2, S_3] \bmod (2^
 
 Surviving buckets are peeled using Degree-1 and Degree-2 Berlekamp–Massey decoding. Even if two distinct survivors collide with opposite signs ($d_1 + d_2 = 0 \implies S_0 = 0$), the Hankel determinant $H_2 = S_0 S_2 - S_1^2 = -S_1^2 \neq 0$ still yields the quadratic locator polynomial, whose roots come out in 29 squarings ($\sqrt{D} = D^{2^{29}} \bmod (2^{31}-1)$). This moves capacity from the 2-core wall to the 3-core threshold (~3,430 net survivors in 32 KB). Rare sub-threshold 3-cores (e.g. triple parallel edges or $K_{3,3}$) fall back to full-column-rank Gaussian elimination over $\mathbb{F}_{2^{31}-1}$.
 
-To handle bulk drop storms and symmetric disjoint churn ($+N$ clones on set $A$, $-N$ drops on disjoint set $B$), Mode 1 samples distinct non-zero bucket occupancy across 60 randomized `s[1]` lanes. If density crosses threshold, Bit 63 of `GLOBAL_EPOCH_WORD` flips threads into an exact Mode 2 map (`FastDeltaMap31`) with no extra hot-path load. Objects whose reconciled count hits zero in epoch $E$ wait in quarantine through epoch $E+1$ before physical `Drop` and slab reuse.
+To handle bulk drop storms and symmetric disjoint churn ($+N$ clones on set $A$, $-N$ drops on disjoint set $B$), Mode 1 samples distinct non-zero bucket occupancy across 124 randomized `s[1]` lanes. If density crosses threshold, Bit 63 of `GLOBAL_EPOCH_WORD` flips threads into an exact Mode 2 map (`FastDeltaMap31`) with no extra hot-path load. Objects whose reconciled count hits zero in epoch $E$ wait in quarantine through epoch $E+1$ before physical `Drop` and slab reuse.
 
 ## Verification
 

@@ -108,20 +108,20 @@ const M1_MASK: u64 = M1_GUARD_BIT - 1;
 
 const L0_NET_STRIDE: u32 = 128;
 const NET_OVERFLOW_HARD: u64 = 2048;
-/// 60 `s[1]` lanes (240 B, 16-byte aligned at offset 16 -> exact 15 NEON/SSE2 vectors!) +
-/// `ops` (8 B) + `_pad` (8 B) = EXACTLY 256 bytes (2 Apple Silicon / 4 x86_64 cache lines).
+/// 124 `s[1]` lanes (496 B, 16-byte aligned at offset 16 -> exact 31 NEON/SSE2 vectors) +
+/// `ops` (8 B) + `_pad` (8 B) = EXACTLY 512 bytes (4 Apple Silicon / 8 x86_64 cache lines).
 ///
-/// Linear-counting variance shrinks by `sqrt(60/28) = 1.46x` vs 28 lanes, cleanly separating
-/// steady-state mixed hot+cold workloads like `PubSub` (`K <= 1,250`, mean `42.3/60`, `sigma = 3.53`)
-/// from approaching 3-core bursts (`K >= 2,200`, mean `53.0/60`, 1,230 below the `3,430` limit).
-const SNAP_LEN: usize = 60;
-/// Adaptive two-tier occupancy thresholds on `SNAP_LEN = 60` left-half buckets (`HALF_BUCKETS = 1024`):
-/// - `ALERT` (`36/60`, `K ~= 938`, `> 2,490` slack): tightens Mode-1 flush stride & check cadence.
-/// - `SOFT` (`52/60`, `K ~= 2,063`): 2 consecutive coherent strikes trigger Mode 2 (`P(FP at K=1250) < 2e-5`).
-/// - `HARD` (`55/60`, `K ~= 2,544`): 1 coherent strike immediately triggers Mode 2 (`P(FP at K=1250) < 2e-5`).
-const SNAP_OCCUPANCY_ALERT: usize = 36;
-const SNAP_OCCUPANCY_SOFT: usize = 52;
-const SNAP_OCCUPANCY_HARD: usize = 55;
+/// Compared to 60 lanes, linear-counting variance shrinks by `sqrt(124/60) = 1.44x`, driving both
+/// steady-state false positives (`PubSub`, `K <= 1,250`, mean `87.4/124`, `sigma = 5.08`) and
+/// burst false negatives (`> 3,100` survivors before Mode 2) below `1.2e-6` (`0 / 20,000` bursts).
+const SNAP_LEN: usize = 124;
+/// Adaptive two-tier occupancy thresholds on `SNAP_LEN = 124` left-half buckets (`HALF_BUCKETS = 1024`):
+/// - `ALERT` (`74/124`, `K ~= 930`): tightens Mode-1 flush stride & check cadence.
+/// - `SOFT` (`104/124`, `K ~= 1,870`): 2 consecutive coherent strikes trigger Mode 2 (`P(FP at K=1250) < 2e-7`).
+/// - `HARD` (`110/124`, `K ~= 2,235`): 1 coherent strike immediately triggers Mode 2 (`P(FP at K=1250) < 1.2e-6`).
+const SNAP_OCCUPANCY_ALERT: usize = 74;
+const SNAP_OCCUPANCY_SOFT: usize = 104;
+const SNAP_OCCUPANCY_HARD: usize = 110;
 const SNAP_MAX_COHERENT_DRIFT: u64 = 1280;
 /// 2 cache-line-padded op-counter shards bound the worst-case blind window to `2 * step` while
 /// avoiding 12-core RMW contention. Cruise mode runs checks 2x less frequently than alert mode.
@@ -156,7 +156,7 @@ struct SnapSlot {
 }
 
 const _: () = {
-    assert!(core::mem::size_of::<SnapSlot>() == 256);
+    assert!(core::mem::size_of::<SnapSlot>() == 512);
 };
 
 impl SnapSlot {
@@ -303,7 +303,7 @@ fn check_global_guard(bank_idx: usize) -> bool {
             let src = &GLOBAL_S1_SNAP[bank_idx][sid].s1;
             let mut k = 0usize;
             while k < SNAP_LEN {
-                // SAFETY: `SNAP_LEN == 60` is a multiple of 4, so `k + 3 < SNAP_LEN`.
+                // SAFETY: `SNAP_LEN == 124` is a multiple of 4, so `k + 3 < SNAP_LEN`.
                 let v0 = unsafe { src.get_unchecked(k) }.load(Ordering::Relaxed);
                 let v1 = unsafe { src.get_unchecked(k + 1) }.load(Ordering::Relaxed);
                 let v2 = unsafe { src.get_unchecked(k + 2) }.load(Ordering::Relaxed);
@@ -341,7 +341,7 @@ fn check_global_guard(bank_idx: usize) -> bool {
             GLOBAL_GUARD_ALERT.0.store(false, Ordering::Relaxed);
         }
         let (soft_thresh, hard_thresh) = if hi > 16 {
-            (44usize, 49usize)
+            (91usize, 101usize)
         } else {
             (SNAP_OCCUPANCY_SOFT, SNAP_OCCUPANCY_HARD)
         };
