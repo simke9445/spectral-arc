@@ -1,31 +1,24 @@
-//! # `spectral-arc`
+//! # spectral-arc
 //!
-//! Fast, lock-free `std::sync::Arc` and `arc-swap` alternative for high-throughput Rust backends —
-//! zero-atomic `clone()`/`drop()`, wait-free owned `load_owned()` across threads, channels, and
-//! `async`/`.await`, and a fixed 32 KB/core L1 memory footprint (zero runtime dependencies).
+//! Reference-counted smart pointers for Rust with zero atomics on `clone()` and `drop()`,
+//! wait-free owned atomic loads, and fixed 32 KB/thread memory. Zero runtime dependencies.
 //!
-//! Internally powered by Mersenne GF(2³¹ − 1) bipartite 2-hash Degree-2 Berlekamp–Massey peeling
-//! with ARM64 NEON / x86_64 SSE2+AVX2 SIMD acceleration and 1-epoch quarantine.
+//! ## Core types
 //!
-//! ## Core Primitives
+//! - [`SpectralArc<T>`]: 8-byte owned smart pointer (`Clone + Drop + Deref + Send + Sync`)
+//!   with zero atomic RMWs and zero memory fences on `clone()` and `drop()`.
+//! - [`AtomicSpectralArc<T>`]: 8-byte atomically swappable pointer providing wait-free owned
+//!   loads ([`AtomicSpectralArc::load_owned`]) usable across threads, channels, and `.await`.
+//! - [`spawn_settler`] / [`settle_epoch`] / [`quiescent`] / [`quiescent_scope`]: cooperative
+//!   epoch-reclamation controls with 1-epoch quarantine.
 //!
-//! - [`SpectralArc<T>`]: 8-byte drop-in owned smart pointer (`Clone + Drop + Deref + Send + Sync`)
-//!   with zero atomic RMWs and zero memory fences on `clone()` and `drop()`. Transient borrows
-//!   across arbitrary CPU cores annihilate algebraically inside fixed 32 KB L1-resident thread banks.
-//! - [`AtomicSpectralArc<T>`]: 8-byte atomically swappable container providing wait-free owned
-//!   loads ([`AtomicSpectralArc::load_owned`]) at >5.3 Bops/s across 12 cores—over 640× faster
-//!   than `arc-swap::ArcSwap::load_full()`.
-//! - [`spawn_settler`] / [`settle_epoch`] / [`quiescent`] / [`quiescent_scope`]: Cooperative
-//!   epoch-reclamation controls with automatic 1-epoch quarantine.
-//!
-//! ## Quick Start
+//! ## Example
 //!
 //! ```
 //! use spectral_arc::{AtomicSpectralArc, SpectralArc, quiescent, settle_full};
 //! use std::sync::Arc;
 //! use std::thread;
 //!
-//! // Create a hot-reloadable shared config (owned handles can freely cross threads!)
 //! let config = Arc::new(AtomicSpectralArc::from_pointee(42u64));
 //!
 //! let mut workers = Vec::new();
@@ -48,17 +41,17 @@
 //! assert_eq!(spectral_arc::live_objects(), 0);
 //! ```
 //!
-//! ## Trade-Offs & Guarantees
+//! ## Trade-offs
 //!
-//! - **Delayed reclamation:** Like EBR/RCU, `T::drop` runs at epoch settlement after a 1-epoch
-//!   quarantine (~1–2 ms with a 1 ms settler), not synchronously on the final `drop()`.
-//! - **Cooperative quiescence:** Long-blocking threads should call [`quiescent`] or wrap blocking
-//!   waits in [`quiescent_scope`] so epoch settlement never stalls waiting on parked threads.
-//! - **Overflow immunity:** Unbalanced bulk bursts (e.g. dropping 50,000 objects in 1 ms) trigger
-//!   the bit-63 net-balance overflow guard automatically with zero leaks. By Shannon entropy, a
-//!   pathological *perfectly symmetric* burst of >3,430 persistent clones paired with >3,430
-//!   disjoint persistent drops inside a single 1 ms epoch requires calling [`settle_epoch`] more
-//!   frequently.
+//! - **Deferred reclamation:** `T::drop` runs on the settler thread after epoch settlement and a
+//!   1-epoch quarantine, not synchronously on the final `drop()`. Do not wrap resources that must
+//!   release immediately (file descriptors, sockets, lock guards).
+//! - **Cooperative quiescence:** threads that park or block on long I/O should call [`quiescent`]
+//!   or wrap blocking waits in [`quiescent_scope`] so epoch settlement does not wait on them.
+//! - **Churn overflow fallback:** bulk drop storms and symmetric disjoint churn are detected by
+//!   Mode 1's 60-lane linear-counting guard and switched to an exact Mode 2 map via Bit 63 of
+//!   the global epoch word. Any extreme simultaneous burst exceeding the 3-core boundary within
+//!   one un-synced window is explicitly reported in [`SettleStats::residual_buckets`].
 
 #![deny(missing_docs)]
 #![deny(unsafe_op_in_unsafe_fn)]
