@@ -5,6 +5,15 @@ All notable changes to `spectral-arc` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2] - 2026-12-03
+
+### Fixed
+- **124-lane `A2` linear-counting guard**: widened `SNAP_LEN` from 60 to 124 lanes (`SnapSlot` = 512 bytes, `ALERT = 74`, `SOFT = 104`, `HARD = 110`), shrinking estimator variance by 1.44× and driving single-epoch burst false negatives below `1.2e-6` while preserving zero steady-state false positives.
+
+### Changed
+- **Documentation & `crates.io` presentation**: embedded all four benchmark and architecture charts into the `crates.io` README, placed status badges inline, tightened README and rustdoc prose, and updated `Usage` to `cargo add spectral-arc`.
+- **CI**: upgraded GitHub Actions workflows to Node 24 versions (`actions/checkout@v7`, `actions/upload-artifact@v7`, `actions/download-artifact@v8`).
+
 ## [0.1.1] - 2026-12-03
 
 ### Fixed
