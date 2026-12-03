@@ -4,13 +4,14 @@
   Closes the gap between the abstract double-buffered epoch protocol (`spectral_epoch.qnt`)
   and the concrete Round 1–6 sub-nanosecond implementation in `crates/spectral-arc/src/epoch.rs`:
 
-  - **Part A (Bit-Exact `UInt64` / `UInt32` Hot-Path Soundness)**:
+  - **Part A (Bit-Exact `UInt64` Hot-Path Soundness)**:
     Proves bit-for-bit on `UInt64` that the packed `[flags(4) | epoch(39) | guard(1) | cnt(20)]`
     fast-path check `(((w + 1) ^^^ g) >>> 20) ||| (lp ^^^ ptr) = 0`, the `atomic_load_owned_fast`
-    check `(w + 1) ^^^ g < CNT_GUARD_BIT`, the Mode 1 / Mode 0 / Mode 2 dispatch checks, and the
-    `UInt32` biased net-balance check `(net &&& ~~~255) ≠ 0` are exact — AND proves by concrete
-    counterexample (`non_vacuity_missing_guard_bit_collision`) that removing the bit-20 guard bit
-    causes an epoch-carry collision from epoch `E` into epoch `E + 1`.
+    check `(w + 1) ^^^ g < CNT_GUARD_BIT`, the packed 8-bit Mode 1 stride check
+    `(((w + 1) ^^^ g) ^^^ STREAM_L1_BIT) >>> 8 = 0`, and the Mode 1 / Mode 0 / Mode 2 cold dispatch
+    checks are exact — AND proves by concrete counterexamples (`non_vacuity_missing_guard_bit_collision`,
+    `non_vacuity_mode1_guard_stops_at_255`) that removing the bit-20 guard bit causes an epoch-carry
+    collision while the bit-8 Mode 1 guard stops cleanly at `M1_MASK = 255`.
 
   - **Part B (Multi-Thread Concrete 3-Mode → Abstract Protocol Refinement)**:
     Defines the concrete multi-thread state machine (`HotTls` `cloneWord`/`dropWord`/`lastPtr`,
@@ -36,7 +37,7 @@ private theorem ite_neg {α : Type} {p : Prop} [Decidable p] (h : ¬p) {a b : α
     (if p then a else b) = b := by
   split; contradiction; rfl
 
-/-! ## Part A: Exact 64-Bit Packed Epoch Word & 32-Bit Biased Net Balance Proofs -/
+/-! ## Part A: Exact 64-Bit Packed Epoch Word & Mode 0/1/2 Dispatch Proofs -/
 
 def EPOCH_SHIFT : UInt64 := 21
 def CNT_GUARD_BIT : UInt64 := (1 : UInt64) <<< 20
@@ -52,6 +53,10 @@ def SENTINEL_QUIESCENT : UInt64 := STREAM_L1_BIT ||| OVERFLOW_LOCAL_BIT ||| QUIE
 
 def MAX_EPOCH : Nat := 2 ^ 39
 def MAX_CNT : Nat := 2 ^ 20
+def M1_SHIFT : UInt64 := 8
+def M1_GUARD_BIT : UInt64 := (1 : UInt64) <<< 8
+def M1_MASK : UInt64 := M1_GUARD_BIT - 1
+def MAX_M1_CNT : Nat := 2 ^ 8
 
 def encodeEpoch (ep : Nat) : UInt64 := UInt64.ofNat ep <<< 21
 def decodeEpoch (w : UInt64) : Nat := ((w &&& EPOCH_BITS_MASK) >>> 21).toNat
@@ -63,7 +68,7 @@ inductive LocalMode where
   | uninit
   | quiescent
   | mode0 (ep : Nat) (cnt : Nat)
-  | mode1 (ep : Nat)
+  | mode1 (ep : Nat) (cnt : Nat)
   | mode2 (ep : Nat)
   deriving DecidableEq, Repr
 
@@ -71,21 +76,21 @@ def LocalMode.valid : LocalMode → Prop
   | .uninit => True
   | .quiescent => True
   | .mode0 ep cnt => ep < MAX_EPOCH ∧ cnt < MAX_CNT
-  | .mode1 ep => ep < MAX_EPOCH
+  | .mode1 ep cnt => ep < MAX_EPOCH ∧ cnt < MAX_M1_CNT
   | .mode2 ep => ep < MAX_EPOCH
 
 def encodeLocalWord : LocalMode → UInt64
   | .uninit => SENTINEL_UNINIT
   | .quiescent => SENTINEL_QUIESCENT
   | .mode0 ep cnt => encodeEpoch ep ||| UInt64.ofNat cnt
-  | .mode1 ep => encodeEpoch ep ||| STREAM_L1_BIT
+  | .mode1 ep cnt => encodeEpoch ep ||| STREAM_L1_BIT ||| UInt64.ofNat cnt
   | .mode2 ep => encodeEpoch ep ||| OVERFLOW_MODE_BIT ||| OVERFLOW_LOCAL_BIT
 
 def localWordNat : LocalMode → Nat
   | .uninit => 2 ^ 62 + 2 ^ 61
   | .quiescent => 2 ^ 62 + 2 ^ 61 + 2 ^ 60
   | .mode0 ep cnt => 2 ^ 21 * ep + cnt
-  | .mode1 ep => 2 ^ 62 + 2 ^ 21 * ep
+  | .mode1 ep cnt => 2 ^ 62 + 2 ^ 21 * ep + cnt
   | .mode2 ep => 2 ^ 63 + 2 ^ 61 + 2 ^ 21 * ep
 
 private theorem toNat_const_vals :
@@ -175,14 +180,22 @@ private theorem encodeLocalWord_toNat {m : LocalMode} (hm : m.valid) :
     simp only [encodeLocalWord, localWordNat, UInt64.toNat_or, he, UInt64.toNat_ofNat']
     rw [Nat.mod_eq_of_lt (by unfold MAX_CNT at hcnt; omega)]
     exact nat_or_disjoint_pow (k := 21) (by unfold MAX_CNT at hcnt; omega)
-  | mode1 ep =>
-    have hep : ep < MAX_EPOCH := hm
+  | mode1 ep cnt =>
+    rcases hm with ⟨hep, hcnt⟩
     have he := encodeEpoch_toNat hep
-    simp only [encodeLocalWord, localWordNat, UInt64.toNat_or, he, hc.2.2.2.1]
-    rw [Nat.or_comm]
-    have h := nat_or_disjoint_pow (a := 1) (b := 2 ^ 21 * ep) (k := 62)
-      (by unfold MAX_EPOCH at hep; omega)
-    simpa [Nat.mul_one] using h
+    simp only [encodeLocalWord, localWordNat, UInt64.toNat_or, he, hc.2.2.2.1, UInt64.toNat_ofNat']
+    rw [Nat.mod_eq_of_lt (by unfold MAX_M1_CNT at hcnt; omega)]
+    have h1 : (2 ^ 21 * ep) ||| 2 ^ 62 = 2 ^ 62 + 2 ^ 21 * ep := by
+      rw [Nat.or_comm]
+      have h := nat_or_disjoint_pow (a := 1) (b := 2 ^ 21 * ep) (k := 62)
+        (by unfold MAX_EPOCH at hep; omega)
+      simpa [Nat.mul_one] using h
+    rw [h1]
+    have h2 : 2 ^ 62 + 2 ^ 21 * ep = 2 ^ 21 * (2 ^ 41 + ep) := by omega
+    rw [h2]
+    have h3 := nat_or_disjoint_pow (a := 2 ^ 41 + ep) (b := cnt) (k := 21)
+      (by unfold MAX_M1_CNT at hcnt; omega)
+    omega
   | mode2 ep =>
     have hep : ep < MAX_EPOCH := hm
     have he := encodeEpoch_toNat hep
@@ -285,7 +298,7 @@ theorem decode_encode_global {ep : Nat} (hep : ep < MAX_EPOCH) (ov : Bool) :
 theorem decode_encode_local_active {m : LocalMode} (hm : m.valid) :
     match m with
     | .mode0 ep _ => decodeEpoch (encodeLocalWord m) = ep
-    | .mode1 ep => decodeEpoch (encodeLocalWord m) = ep
+    | .mode1 ep _ => decodeEpoch (encodeLocalWord m) = ep
     | .mode2 ep => decodeEpoch (encodeLocalWord m) = ep
     | .uninit => True
     | .quiescent => True := by
@@ -341,13 +354,14 @@ theorem decode_encode_local_active {m : LocalMode} (hm : m.valid) :
         encodeLocalWord_toNat (m := .mode0 ep cnt) ⟨hep, hcnt⟩, toNat_const_vals.2.2.2.2.2.2.1]
     have := hgen 0 ep cnt hep (by unfold MAX_CNT at hcnt; omega)
     simpa [localWordNat] using this
-  | mode1 ep =>
-    have hep : ep < MAX_EPOCH := hm
+  | mode1 ep cnt =>
+    rcases hm with ⟨hep, hcnt⟩
     unfold decodeEpoch
     rw [UInt64.toNat_shiftRight, UInt64.toNat_and, Nat.shiftRight_eq_div_pow,
-        encodeLocalWord_toNat (m := .mode1 ep) hep, toNat_const_vals.2.2.2.2.2.2.1]
-    have := hgen 4 ep 0 hep (by omega)
-    have heq : 2 ^ 60 * 4 + 2 ^ 21 * ep + 0 = localWordNat (.mode1 ep) := by simp [localWordNat]
+        encodeLocalWord_toNat (m := .mode1 ep cnt) ⟨hep, hcnt⟩, toNat_const_vals.2.2.2.2.2.2.1]
+    have := hgen 4 ep cnt hep (by unfold MAX_M1_CNT at hcnt; omega)
+    have heq : 2 ^ 60 * 4 + 2 ^ 21 * ep + cnt = localWordNat (.mode1 ep cnt) := by
+      simp [localWordNat]
     rw [← heq]; exact this
   | mode2 ep =>
     have hep : ep < MAX_EPOCH := hm
@@ -375,7 +389,7 @@ theorem atomic_load_fast_check_iff {m : LocalMode} {ep_g : Nat} {ov : Bool}
     | uninit => simp [localWordNat]
     | quiescent => simp [localWordNat]
     | mode0 ep cnt => rcases hm with ⟨hep, hcnt⟩; unfold MAX_EPOCH MAX_CNT at *; simp [localWordNat]; omega
-    | mode1 ep => have hep : ep < MAX_EPOCH := hm; unfold MAX_EPOCH at hep; simp [localWordNat]; omega
+    | mode1 ep cnt => rcases hm with ⟨hep, hcnt⟩; unfold MAX_EPOCH MAX_M1_CNT at *; simp [localWordNat]; omega
     | mode2 ep => have hep : ep < MAX_EPOCH := hm; unfold MAX_EPOCH at hep; simp [localWordNat]; omega
   rw [hadd, hgn]
   cases m with
@@ -391,9 +405,9 @@ theorem atomic_load_fast_check_iff {m : LocalMode} {ep_g : Nat} {ov : Bool}
     constructor
     · intro h; cases ov <;> simp_all <;> omega
     · intro ⟨_, h, _⟩; cases h
-  | mode1 ep =>
-    have hep : ep < MAX_EPOCH := hm
-    unfold MAX_EPOCH MAX_CNT at *
+  | mode1 ep cnt =>
+    rcases hm with ⟨hep, hcnt⟩
+    unfold MAX_EPOCH MAX_CNT MAX_M1_CNT at *
     simp only [localWordNat]
     constructor
     · intro h; cases ov <;> simp_all <;> omega
@@ -449,70 +463,208 @@ theorem fast_path_increment_eq {ep cnt : Nat} (hep : ep < MAX_EPOCH) (hcnt : cnt
   unfold MAX_EPOCH MAX_CNT at *
   omega
 
-/-- Theorem A4 (Exact `record_slow` Mode 1 check):
-    `(g ||| STREAM_L1_BIT) = w` holds IFF `m = .mode1 ep_g ∧ ov = false`. -/
+private theorem u64_xor_shr8_iff_div {x y : UInt64} :
+    ((x ^^^ y) >>> 8 = 0) ↔ x.toNat / 2 ^ 8 = y.toNat / 2 ^ 8 := by
+  have h0 : ((x ^^^ y) >>> 8).toNat = (x ^^^ y).toNat / 2 ^ 8 := by
+    simp [UInt64.toNat_shiftRight, Nat.shiftRight_eq_div_pow]
+  rw [← UInt64.toNat_inj, UInt64.toNat_zero, h0]
+  have hlt : (x ^^^ y).toNat / 2 ^ 8 = 0 ↔ (x ^^^ y).toNat < 2 ^ 8 := by omega
+  rw [hlt, UInt64.toNat_xor]
+  exact nat_xor_lt_pow_iff
+
+private theorem u64_xor_stream_eq_or {ep_g : Nat} (hg : ep_g < MAX_EPOCH) (ov : Bool) :
+    (encodeGlobalWord ep_g ov ^^^ STREAM_L1_BIT).toNat =
+      2 ^ 21 * ep_g + (if ov then 2 ^ 63 else 0) + 2 ^ 62 := by
+  have hgn := encodeGlobalWord_toNat hg ov
+  have hs := toNat_const_vals.2.2.2.1
+  rw [UInt64.toNat_xor, hgn, hs]
+  have hlt62 : 2 ^ 21 * ep_g < 2 ^ 62 := by unfold MAX_EPOCH at hg; omega
+  apply Nat.eq_of_testBit_eq
+  intro i
+  rw [Nat.testBit_xor]
+  cases ov
+  · simp only [Bool.false_eq_true, ↓reduceIte, Nat.add_zero]
+    rw [Nat.add_comm]
+    have h1 := Nat.testBit_two_pow_mul_add 1 hlt62 i
+    simp only [Nat.mul_one] at h1
+    rw [h1]
+    have h2 : (2 ^ 62 : Nat).testBit i = decide (i = 62) := by
+      have := Nat.testBit_two_pow_mul_add 1 (b := 0) (i := 62) (by omega) i
+      simp only [Nat.mul_one, Nat.add_zero] at this
+      rw [this]
+      by_cases hi : i < 62
+      · simp [hi, show i ≠ 62 by omega]
+      · simp only [hi, ↓reduceIte]
+        by_cases he : i = 62
+        · subst he; decide
+        · have hge : 1 ≤ i - 62 := by omega
+          have hz := nat_testBit_zero_of_lt 1 (i - 62) (by decide : 1 < 2 ^ 1) hge
+          simp [he, hz]
+    rw [h2]
+    by_cases hi : i < 62
+    · simp [hi, show i ≠ 62 by omega]
+    · have hz := nat_testBit_zero_of_lt 62 i hlt62 (by omega)
+      by_cases he : i = 62
+      · subst he; simp [hz]
+      · simp [hi, he, hz]
+        exact nat_testBit_zero_of_lt 1 (i - 62) (by decide : 1 < 2 ^ 1) (by omega)
+  · simp only [↓reduceIte]
+    have h2 : (2 ^ 62 : Nat).testBit i = decide (i = 62) := by
+      have := Nat.testBit_two_pow_mul_add 1 (b := 0) (i := 62) (by omega) i
+      simp only [Nat.mul_one, Nat.add_zero] at this
+      rw [this]
+      by_cases hi : i < 62
+      · simp [hi, show i ≠ 62 by omega]
+      · simp only [hi, ↓reduceIte]
+        by_cases he : i = 62
+        · subst he; decide
+        · have hz := nat_testBit_zero_of_lt 1 (i - 62) (by decide : 1 < 2 ^ 1) (by omega)
+          simp [he, hz]
+    rw [h2]
+    have ha : 2 ^ 21 * ep_g + 2 ^ 63 = 2 ^ 62 * 2 + 2 ^ 21 * ep_g := by omega
+    have hb : 2 ^ 62 * 2 + 2 ^ 21 * ep_g + 2 ^ 62 = 2 ^ 62 * 3 + 2 ^ 21 * ep_g := by omega
+    rw [ha, hb, Nat.testBit_two_pow_mul_add 2 hlt62 i, Nat.testBit_two_pow_mul_add 3 hlt62 i]
+    by_cases hi : i < 62
+    · simp [hi, show i ≠ 62 by omega]
+    · simp only [hi, ↓reduceIte]
+      by_cases he : i = 62
+      · subst he; decide
+      · by_cases he3 : i = 63
+        · subst he3; decide
+        · have hz2 := nat_testBit_zero_of_lt 2 (i - 62) (by decide : 2 < 2 ^ 2) (by omega)
+          have hz3 := nat_testBit_zero_of_lt 2 (i - 62) (by decide : 3 < 2 ^ 2) (by omega)
+          simp [he, hz2, hz3]
+
+/-- Theorem A4a (Exact inline Mode 1 fast-path bit-packing soundness in `record_unit_fast` and
+    `atomic_load_owned_fast`):
+    `(((w + 1) ^^^ g) ^^^ STREAM_L1_BIT) >>> 8 = 0` holds IFF the thread is in Mode 1 at the exact
+    same epoch as `g`, global bit-63 overflow is NOT active, AND the packed 8-bit Mode-1 stride
+    counter has NOT reached `M1_MASK = 255` (guard bit 8 remains 0). -/
+theorem mode1_fast_check_iff {m : LocalMode} {ep_g : Nat} {ov : Bool}
+    (hm : m.valid) (hg : ep_g < MAX_EPOCH) :
+    ((((encodeLocalWord m + 1) ^^^ encodeGlobalWord ep_g ov) ^^^ STREAM_L1_BIT) >>> 8 = 0) ↔
+      ∃ cnt, m = .mode1 ep_g cnt ∧ ov = false ∧ cnt < MAX_M1_CNT - 1 := by
+  have hassoc :
+      (((encodeLocalWord m + 1) ^^^ encodeGlobalWord ep_g ov) ^^^ STREAM_L1_BIT) =
+        ((encodeLocalWord m + 1) ^^^ (encodeGlobalWord ep_g ov ^^^ STREAM_L1_BIT)) := by
+    rw [← UInt64.toNat_inj]
+    simp only [UInt64.toNat_xor, Nat.xor_assoc]
+  rw [hassoc, u64_xor_shr8_iff_div, u64_xor_stream_eq_or hg ov]
+  have hln := encodeLocalWord_toNat hm
+  have hadd : (encodeLocalWord m + 1).toNat = localWordNat m + 1 := by
+    rw [UInt64.toNat_add, UInt64.toNat_one, hln]
+    cases m with
+    | uninit => simp [localWordNat]
+    | quiescent => simp [localWordNat]
+    | mode0 ep cnt => rcases hm with ⟨hep, hcnt⟩; unfold MAX_EPOCH MAX_CNT at *; simp [localWordNat]; omega
+    | mode1 ep cnt => rcases hm with ⟨hep, hcnt⟩; unfold MAX_EPOCH MAX_M1_CNT at *; simp [localWordNat]; omega
+    | mode2 ep => have hep : ep < MAX_EPOCH := hm; unfold MAX_EPOCH at hep; simp [localWordNat]; omega
+  rw [hadd]
+  cases m with
+  | uninit =>
+    unfold MAX_EPOCH MAX_M1_CNT at *; simp only [localWordNat]
+    constructor
+    · intro h; cases ov <;> simp_all <;> omega
+    · intro ⟨_, h, _⟩; cases h
+  | quiescent =>
+    unfold MAX_EPOCH MAX_M1_CNT at *; simp only [localWordNat]
+    constructor
+    · intro h; cases ov <;> simp_all <;> omega
+    · intro ⟨_, h, _⟩; cases h
+  | mode0 ep cnt =>
+    rcases hm with ⟨hep, hcnt⟩; unfold MAX_EPOCH MAX_CNT MAX_M1_CNT at *; simp only [localWordNat]
+    constructor
+    · intro h; cases ov <;> simp_all <;> omega
+    · intro ⟨_, h, _⟩; cases h
+  | mode2 ep =>
+    have hep : ep < MAX_EPOCH := hm; unfold MAX_EPOCH MAX_M1_CNT at *; simp only [localWordNat]
+    constructor
+    · intro h; cases ov <;> simp_all <;> omega
+    · intro ⟨_, h, _⟩; cases h
+  | mode1 ep cnt =>
+    rcases hm with ⟨hep, hcnt⟩; unfold MAX_EPOCH MAX_M1_CNT at *; simp only [localWordNat]
+    constructor
+    · intro h
+      have hov : ov = false := by cases ov <;> simp_all <;> omega
+      subst hov
+      simp only [Bool.false_eq_true, ↓reduceIte, Nat.add_zero] at h
+      have hep_eq : ep = ep_g := by omega
+      have hcnt_lt : cnt < 2 ^ 8 - 1 := by omega
+      exact ⟨cnt, by simp [hep_eq], rfl, hcnt_lt⟩
+    · intro ⟨cnt', hmeq, hov, hlt⟩
+      cases hmeq; subst hov
+      simp only [Bool.false_eq_true, ↓reduceIte, Nat.add_zero]
+      omega
+
+theorem mode1_fast_increment_eq {ep cnt : Nat} (hep : ep < MAX_EPOCH) (hcnt : cnt < MAX_M1_CNT - 1) :
+    encodeLocalWord (.mode1 ep cnt) + 1 = encodeLocalWord (.mode1 ep (cnt + 1)) := by
+  rw [← UInt64.toNat_inj]
+  have h1 := encodeLocalWord_toNat (m := .mode1 ep cnt) ⟨hep, by unfold MAX_M1_CNT at *; omega⟩
+  have h2 := encodeLocalWord_toNat (m := .mode1 ep (cnt + 1)) ⟨hep, by unfold MAX_M1_CNT at *; omega⟩
+  rw [UInt64.toNat_add, UInt64.toNat_one, h1, h2]
+  simp only [localWordNat]
+  unfold MAX_EPOCH MAX_M1_CNT at *
+  omega
+
+/-- Theorem A4b (Exact `record_slow_cold` / `atomic_load_owned_cold` Mode 1 stride-boundary check):
+    `((w ^^^ (g ||| STREAM_L1_BIT)) >>> 8) = 0` holds IFF `∃ cnt, m = .mode1 ep_g cnt ∧ ov = false`. -/
 theorem mode1_slow_check_iff {m : LocalMode} {ep_g : Nat} {ov : Bool}
     (hm : m.valid) (hg : ep_g < MAX_EPOCH) :
-    (encodeGlobalWord ep_g ov ||| STREAM_L1_BIT = encodeLocalWord m) ↔
-      (m = .mode1 ep_g ∧ ov = false) := by
-  rw [← UInt64.toNat_inj, UInt64.toNat_or]
+    (((encodeLocalWord m ^^^ (encodeGlobalWord ep_g ov ||| STREAM_L1_BIT)) >>> 8) = 0) ↔
+      ∃ cnt, m = .mode1 ep_g cnt ∧ ov = false := by
+  rw [u64_xor_shr8_iff_div]
   have hgn := encodeGlobalWord_toNat hg ov
   have hln := encodeLocalWord_toNat hm
   have hs := toNat_const_vals.2.2.2.1
-  rw [hgn, hln, hs]
-  have hlt62 : 2 ^ 21 * ep_g < 2 ^ 62 := by unfold MAX_EPOCH at hg; omega
-  have hdisj : (2 ^ 21 * ep_g + if ov then 2 ^ 63 else 0) ||| 2 ^ 62 =
+  have hor : (encodeGlobalWord ep_g ov ||| STREAM_L1_BIT).toNat =
       2 ^ 21 * ep_g + (if ov then 2 ^ 63 else 0) + 2 ^ 62 := by
+    rw [UInt64.toNat_or, hgn, hs]
+    have hlt62 : 2 ^ 21 * ep_g < 2 ^ 62 := by unfold MAX_EPOCH at hg; omega
     cases ov
     · simp only [Bool.false_eq_true, ↓reduceIte, Nat.add_zero]
       rw [Nat.or_comm]
       have h := nat_or_disjoint_pow (a := 1) (b := 2 ^ 21 * ep_g) (k := 62) hlt62
-      rw [Nat.mul_one] at h
-      omega
+      rw [Nat.mul_one] at h; omega
     · simp only [↓reduceIte]
       have h := nat_or_high_bits (a := 2) (b := 1) (c := 2 ^ 21 * ep_g) (k := 62) hlt62 (by decide)
       calc (2 ^ 21 * ep_g + 2 ^ 63) ||| 2 ^ 62
           = (2 ^ 62 * 2 + 2 ^ 21 * ep_g) ||| (2 ^ 62 * 1) := by congr 1 <;> omega
         _ = 2 ^ 62 * (2 + 1) + 2 ^ 21 * ep_g := h
         _ = 2 ^ 21 * ep_g + 2 ^ 63 + 2 ^ 62 := by omega
-  rw [hdisj]
+  rw [hln, hor]
   cases m with
   | uninit =>
     unfold MAX_EPOCH at hg; simp only [localWordNat]
     constructor
-    · intro h; cases ov <;> simp only [Bool.false_eq_true, ↓reduceIte, Nat.add_zero] at h <;> omega
-    · intro ⟨h, _⟩; cases h
+    · intro h; cases ov <;> simp_all <;> omega
+    · intro ⟨_, h, _⟩; cases h
   | quiescent =>
     unfold MAX_EPOCH at hg; simp only [localWordNat]
     constructor
-    · intro h; cases ov <;> simp only [Bool.false_eq_true, ↓reduceIte, Nat.add_zero] at h <;> omega
-    · intro ⟨h, _⟩; cases h
+    · intro h; cases ov <;> simp_all <;> omega
+    · intro ⟨_, h, _⟩; cases h
   | mode0 ep cnt =>
-    rcases hm with ⟨hep, hcnt⟩
-    unfold MAX_EPOCH MAX_CNT at *; simp only [localWordNat]
+    rcases hm with ⟨hep, hcnt⟩; unfold MAX_EPOCH MAX_CNT at *; simp only [localWordNat]
     constructor
-    · intro h; cases ov <;> simp only [Bool.false_eq_true, ↓reduceIte, Nat.add_zero] at h <;> omega
-    · intro ⟨h, _⟩; cases h
-  | mode1 ep =>
-    have hep : ep < MAX_EPOCH := hm
-    unfold MAX_EPOCH at *; simp only [localWordNat]
+    · intro h; cases ov <;> simp_all <;> omega
+    · intro ⟨_, h, _⟩; cases h
+  | mode2 ep =>
+    have hep : ep < MAX_EPOCH := hm; unfold MAX_EPOCH at *; simp only [localWordNat]
+    constructor
+    · intro h; cases ov <;> simp_all <;> omega
+    · intro ⟨_, h, _⟩; cases h
+  | mode1 ep cnt =>
+    rcases hm with ⟨hep, hcnt⟩; unfold MAX_EPOCH MAX_M1_CNT at *; simp only [localWordNat]
     constructor
     · intro h
-      have hov : ov = false := by
-        cases ov
-        · rfl
-        · simp only [↓reduceIte] at h; omega
+      have hov : ov = false := by cases ov <;> simp_all <;> omega
       subst hov
       simp only [Bool.false_eq_true, ↓reduceIte, Nat.add_zero] at h
-      exact ⟨by congr 1; omega, rfl⟩
-    · intro ⟨hmeq, hov⟩
-      cases hmeq; subst hov; simp only [Bool.false_eq_true, ↓reduceIte, Nat.add_zero]; omega
-  | mode2 ep =>
-    have hep : ep < MAX_EPOCH := hm
-    unfold MAX_EPOCH at *; simp only [localWordNat]
-    constructor
-    · intro h; cases ov <;> simp only [Bool.false_eq_true, ↓reduceIte, Nat.add_zero] at h <;> omega
-    · intro ⟨h, _⟩; cases h
+      exact ⟨cnt, by congr 1; omega, rfl⟩
+    · intro ⟨cnt', hmeq, hov⟩
+      cases hmeq; subst hov
+      simp only [Bool.false_eq_true, ↓reduceIte, Nat.add_zero]
+      omega
 
 /-- Theorem A5 (Exact `record_slow_cold` Mode 2 check):
     `(g ||| OVERFLOW_LOCAL_BIT) = w` holds IFF `m = .mode2 ep_g ∧ ov = true`. -/
@@ -558,9 +710,9 @@ theorem mode2_slow_check_iff {m : LocalMode} {ep_g : Nat} {ov : Bool}
     constructor
     · intro h; cases ov <;> simp only [Bool.false_eq_true, ↓reduceIte, Nat.add_zero] at h <;> omega
     · intro ⟨h, _⟩; cases h
-  | mode1 ep =>
-    have hep : ep < MAX_EPOCH := hm
-    unfold MAX_EPOCH at *; simp only [localWordNat]
+  | mode1 ep cnt =>
+    rcases hm with ⟨hep, hcnt⟩
+    unfold MAX_EPOCH MAX_M1_CNT at *; simp only [localWordNat]
     constructor
     · intro h; cases ov <;> simp only [Bool.false_eq_true, ↓reduceIte, Nat.add_zero] at h <;> omega
     · intro ⟨h, _⟩; cases h
@@ -579,68 +731,6 @@ theorem mode2_slow_check_iff {m : LocalMode} {ep_g : Nat} {ov : Bool}
     · intro ⟨hmeq, hov⟩
       cases hmeq; subst hov; simp only [↓reduceIte]; omega
 
-/-- Theorem A6 (Exact Mode 1 `UInt32` biased net-balance check):
-    With `BIASED_NET_ZERO = 128`, `net &&& ~~~255 ≠ 0` detects `d = +128` or `d = -129` on `UInt32`
-    with zero wraparound ambiguity. -/
-theorem biased_net_check_iff (d : Int) (hd : -129 ≤ d ∧ d ≤ 128) :
-    ((UInt32.ofNat (Int.toNat ((128 + d) % 2 ^ 32)) &&& ~~~(255 : UInt32)) ≠ 0) ↔
-      (d = 128 ∨ d = -129) := by
-  have hmask : (~~~(255 : UInt32)).toNat = 2 ^ 32 - 256 := by decide
-  rw [ne_eq, ← UInt32.toNat_inj, UInt32.toNat_and, UInt32.toNat_zero, hmask]
-  have hClear : ∀ n : Nat, n < 2 ^ 32 → (n &&& (2 ^ 32 - 256) = 0 ↔ n < 256) := by
-    intro n hn
-    have hsub : 2 ^ 32 - 256 = 2 ^ 8 * (2 ^ 24 - 1) := by omega
-    rw [hsub]
-    constructor
-    · intro hz
-      have hq : n / 2 ^ 8 = 0 := by
-        apply Nat.eq_of_testBit_eq
-        intro j
-        rw [Nat.testBit_div_two_pow, Nat.zero_testBit]
-        by_cases hj : j < 24
-        · have htb := congrArg (fun x => x.testBit (j + 8)) hz
-          rw [Nat.testBit_and, Nat.zero_testBit] at htb
-          have hm : (2 ^ 8 * (2 ^ 24 - 1)).testBit (j + 8) = true := by
-            have := Nat.testBit_two_pow_mul_add (2 ^ 24 - 1) (Nat.two_pow_pos 8) (j + 8)
-            simp only [Nat.add_zero, show ¬(j + 8 < 8) by omega, ↓reduceIte,
-              Nat.add_sub_cancel, Nat.testBit_two_pow_sub_one] at this
-            simpa [hj] using this
-          simpa [hm] using htb
-        · exact nat_testBit_zero_of_lt 32 (j + 8) hn (by omega)
-      have hdm := Nat.div_add_mod n (2 ^ 8)
-      rw [hq, Nat.mul_zero, Nat.zero_add] at hdm
-      have hmlt := Nat.mod_lt n (Nat.two_pow_pos 8)
-      omega
-    · intro hlt
-      apply Nat.eq_of_testBit_eq
-      intro i
-      rw [Nat.testBit_and, Nat.zero_testBit]
-      by_cases hi : i < 8
-      · have hm : (2 ^ 8 * (2 ^ 24 - 1)).testBit i = false := by
-          have := Nat.testBit_two_pow_mul_add (2 ^ 24 - 1) (Nat.two_pow_pos 8) i
-          simpa [hi] using this
-        simp [hm]
-      · have hz := nat_testBit_zero_of_lt 8 i (by omega : n < 2 ^ 8) (by omega)
-        simp [hz]
-  have hval : (UInt32.ofNat (Int.toNat ((128 + d) % 2 ^ 32))).toNat =
-      if d = -129 then 2 ^ 32 - 1 else Int.toNat (128 + d) := by
-    rw [UInt32.toNat_ofNat']
-    by_cases hneg : d = -129
-    · subst hneg; decide
-    · have hnn : 0 ≤ 128 + d ∧ 128 + d < 2 ^ 32 := by omega
-      rw [Int.emod_eq_of_lt hnn.1 hnn.2]
-      rw [Nat.mod_eq_of_lt (by omega)]
-      simp [hneg]
-  rw [hval]
-  by_cases hneg : d = -129
-  · subst hneg
-    simp only [↓reduceIte, or_true, iff_true]
-    rw [hClear (2 ^ 32 - 1) (by omega)]
-    omega
-  · simp only [hneg, ↓reduceIte, or_false]
-    rw [hClear (Int.toNat (128 + d)) (by omega)]
-    omega
-
 /-- Non-Vacuity Theorem A7 (Why the Bit-20 Guard Bit Is Essential):
     Without the 1-bit guard at bit 20 (packing epoch directly at bit 20 above a 20-bit counter),
     a thread lagging at epoch 5 with saturated counter `2^20 - 1` wraps on `+ 1` directly into
@@ -651,15 +741,76 @@ theorem non_vacuity_missing_guard_bit_collision :
     (buggy_local_ep5_sat + 1) ^^^ buggy_global_ep6 = 0 := by
   decide
 
+/-- Non-Vacuity Theorem A7b (Mode 1 Bit-8 Guard Stops at `M1_MASK = 255`):
+    At `cnt = 255` (`M1_MASK`), incrementing `encodeLocalWord (.mode1 ep 255)` sets bit 8
+    (`M1_GUARD_BIT`), rejecting the inline Mode-1 fast check (forcing a cold stride flush into
+    the Linear-Counting `SnapSlot`) while never corrupting epoch bit 21. -/
+theorem non_vacuity_mode1_guard_stops_at_255 {ep : Nat} (hep : ep < MAX_EPOCH) :
+    ((((encodeLocalWord (.mode1 ep 255) + 1) ^^^ encodeGlobalWord ep false) ^^^ STREAM_L1_BIT) >>> 8 ≠ 0) ∧
+    decodeEpoch (encodeLocalWord (.mode1 ep 255) + 1) = ep := by
+  constructor
+  · intro h
+    have ⟨cnt, hmeq, _, hlt⟩ :=
+      (mode1_fast_check_iff (m := .mode1 ep 255) (ep_g := ep) (ov := false)
+        ⟨hep, by unfold MAX_M1_CNT; omega⟩ hep).mp h
+    cases hmeq
+    unfold MAX_M1_CNT at hlt; omega
+  · have hln := encodeLocalWord_toNat (m := .mode1 ep 255) ⟨hep, by unfold MAX_M1_CNT; omega⟩
+    unfold decodeEpoch
+    rw [UInt64.toNat_shiftRight, UInt64.toNat_and, Nat.shiftRight_eq_div_pow,
+        UInt64.toNat_add, UInt64.toNat_one, hln, toNat_const_vals.2.2.2.2.2.2.1]
+    simp only [localWordNat]
+    have hlt_ep : 2 ^ 21 * ep < 2 ^ 60 := by unfold MAX_EPOCH at hep; omega
+    have hmod : (2 ^ 62 + 2 ^ 21 * ep + 255 + 1) % 2 ^ 64 = 2 ^ 60 * 4 + 2 ^ 21 * ep + 256 := by
+      unfold MAX_EPOCH at hep; omega
+    rw [hmod]
+    have hmask : (2 ^ 60 * 4 + 2 ^ 21 * ep + 256) &&& ((2 ^ 39 - 1) * 2 ^ 21) = 2 ^ 21 * ep := by
+      apply Nat.eq_of_testBit_eq
+      intro i
+      rw [Nat.testBit_and]
+      have hm_val : ((2 ^ 39 - 1) * 2 ^ 21).testBit i = (decide (21 ≤ i) && decide (i < 60)) := by
+        have hm_eq : (2 ^ 39 - 1) * 2 ^ 21 = 2 ^ 21 * (2 ^ 39 - 1) := by omega
+        rw [hm_eq]
+        have ht := Nat.testBit_two_pow_mul_add (2 ^ 39 - 1) (Nat.two_pow_pos 21) i
+        simp only [Nat.add_zero] at ht
+        rw [ht]
+        by_cases h1 : i < 21
+        · simp [h1, show ¬(21 ≤ i) by omega]
+        · simp only [h1, ↓reduceIte, show 21 ≤ i by omega, decide_true, Bool.true_and]
+          rw [Nat.testBit_two_pow_sub_one]
+          by_cases h2 : i < 60 <;> simp [h2, show (i - 21 < 39) ↔ (i < 60) by omega]
+      rw [hm_val]
+      by_cases h1 : i < 21
+      · have hzero : (2 ^ 21 * ep).testBit i = false := by
+          have := Nat.testBit_two_pow_mul_add ep (Nat.two_pow_pos 21) i
+          simpa [h1] using this
+        simp [show ¬(21 ≤ i) by omega, hzero]
+      · by_cases h2 : i < 60
+        · simp only [show 21 ≤ i by omega, h2, decide_true, Bool.and_self, Bool.and_true]
+          have hsub : 2 ^ 60 * 4 + 2 ^ 21 * ep + 256 = 2 ^ 60 * 4 + (2 ^ 21 * ep + 256) := by omega
+          rw [hsub]
+          have ht1 := Nat.testBit_two_pow_mul_add 4 (b := 2 ^ 21 * ep + 256) (i := 60) (by omega) i
+          rw [ht1]; simp only [h2, ↓reduceIte]
+          have ht2 := Nat.testBit_two_pow_mul_add ep (b := 256) (i := 21) (by omega) i
+          have ht3 := Nat.testBit_two_pow_mul_add ep (Nat.two_pow_pos 21) i
+          simp only [Nat.add_zero] at ht3
+          rw [ht2, ht3]; simp [h1]
+        · have hz := nat_testBit_zero_of_lt 60 i hlt_ep (by omega)
+          simp [h2, hz]
+    rw [hmask, Nat.mul_comm]
+    exact Nat.mul_div_cancel ep (Nat.two_pow_pos 21)
+
 #print axioms decode_encode_global
 #print axioms decode_encode_local_active
 #print axioms atomic_load_fast_check_iff
 #print axioms fast_path_bit_check_iff
 #print axioms fast_path_increment_eq
+#print axioms mode1_fast_check_iff
+#print axioms mode1_fast_increment_eq
 #print axioms mode1_slow_check_iff
 #print axioms mode2_slow_check_iff
-#print axioms biased_net_check_iff
 #print axioms non_vacuity_missing_guard_bit_collision
+#print axioms non_vacuity_mode1_guard_stops_at_255
 
 end SpectralArc.HotTlsRefinement
 
@@ -1706,14 +1857,14 @@ def isActiveMode : LocalMode → Bool
   | .uninit => false
   | .quiescent => false
   | .mode0 _ _ => true
-  | .mode1 _ => true
+  | .mode1 _ _ => true
   | .mode2 _ => true
 
 def modeEpoch : LocalMode → Int
   | .uninit => -1
   | .quiescent => -1
   | .mode0 ep _ => (ep : Int)
-  | .mode1 ep => (ep : Int)
+  | .mode1 ep _ => (ep : Int)
   | .mode2 ep => (ep : Int)
 
 def modeCnt : LocalMode → Nat
@@ -1724,7 +1875,7 @@ def modesLockstep : LocalMode → LocalMode → Prop
   | .uninit, .uninit => True
   | .quiescent, .quiescent => True
   | .mode0 e1 _, .mode0 e2 _ => e1 = e2
-  | .mode1 e1, .mode1 e2 => e1 = e2
+  | .mode1 e1 _, .mode1 e2 _ => e1 = e2
   | .mode2 e1, .mode2 e2 => e1 = e2
   | _, _ => False
 
@@ -1883,47 +2034,64 @@ inductive ConcreteStep (ts : List String) : ConcreteState → ConcreteState → 
         sketchEven := if (ep : Int) % 2 = 0 then upd c.sketchEven t (c.sketchEven t + c.l0Delta t) else c.sketchEven
         sketchOdd := if (ep : Int) % 2 ≠ 0 then upd c.sketchOdd t (c.sketchOdd t + c.l0Delta t) else c.sketchOdd }
 
-  /-- Mode 0 → Mode 1 promotion (`miss_streak >= 32`): flushes front + L0 to sketch, sets `STREAM_L1_BIT`. -/
-  | promoteMode0ToMode1 {c : ConcreteState} (t : String) (ht : t ∈ ts) (ep cc : Nat)
-      (hcm : c.cloneMode t = .mode0 ep cc) :
+  /-- Mode 0 → Mode 1 promotion (`miss_streak >= promo_thresh`): flushes front + L0 to sketch,
+      sets `STREAM_L1_BIT` and initial adaptive stride base `baseCnt < MAX_M1_CNT`. -/
+  | promoteMode0ToMode1 {c : ConcreteState} (t : String) (ht : t ∈ ts) (ep cc baseCnt : Nat)
+      (hcm : c.cloneMode t = .mode0 ep cc) (hbc : baseCnt < MAX_M1_CNT) :
       ConcreteStep ts c (
         let tot := frontDelta c t + c.l0Delta t
         { c with
-          cloneMode := upd c.cloneMode t (.mode1 ep)
-          dropMode := upd c.dropMode t (.mode1 ep)
+          cloneMode := upd c.cloneMode t (.mode1 ep baseCnt)
+          dropMode := upd c.dropMode t (.mode1 ep baseCnt)
           lastPtr := upd c.lastPtr t 0
           l0Delta := upd c.l0Delta t 0
           sketchEven := if (ep : Int) % 2 = 0 then upd c.sketchEven t (c.sketchEven t + tot) else c.sketchEven
           sketchOdd := if (ep : Int) % 2 ≠ 0 then upd c.sketchOdd t (c.sketchOdd t + tot) else c.sketchOdd })
 
-  /-- Mode 1 frameless leaf SIMD `clone()` guarded by `(g ||| STREAM_L1_BIT) = cloneWord`. -/
-  | mode1Clone {c : ConcreteState} (src dst : String) (hsrc : src ∈ ts) (hdst : dst ∈ ts)
-      (hbit : c.globalWord ||| STREAM_L1_BIT = c.cloneWord src)
+  /-- Mode 1 inline SIMD `clone()` guarded by `(((cloneWord + 1) ^^^ g) ^^^ STREAM_L1_BIT) >>> 8 = 0`,
+      incrementing the packed 8-bit Mode-1 clone counter in `cloneWord`. -/
+  | mode1Clone {c : ConcreteState} (src dst : String) (hsrc : src ∈ ts) (hdst : dst ∈ ts) (mc : Nat)
+      (hbit : (((c.cloneWord src + 1) ^^^ c.globalWord) ^^^ STREAM_L1_BIT) >>> 8 = 0)
+      (hcm : c.cloneMode src = .mode1 c.globalEpoch mc)
       (hlp : c.loadPinned src = -1)
       (hheld : if c.settling = true then c.heldClosed src + c.heldNext src ≥ 1 else c.heldClosed src ≥ 1) :
       ConcreteStep ts c { c with
+        cloneMode := upd c.cloneMode src (.mode1 c.globalEpoch (mc + 1))
         sketchEven := if (c.globalEpoch : Int) % 2 = 0 then upd c.sketchEven src (c.sketchEven src + 1) else c.sketchEven
         sketchOdd := if (c.globalEpoch : Int) % 2 ≠ 0 then upd c.sketchOdd src (c.sketchOdd src + 1) else c.sketchOdd
         heldClosed := if c.settling = true then c.heldClosed else upd c.heldClosed dst (c.heldClosed dst + 1)
         heldNext := if c.settling = true then upd c.heldNext dst (c.heldNext dst + 1) else c.heldNext }
 
-  /-- Mode 1 frameless leaf SIMD `drop()` on closed-epoch handle. -/
-  | mode1DropClosed {c : ConcreteState} (t : String) (ht : t ∈ ts)
-      (hbit : c.globalWord ||| STREAM_L1_BIT = c.cloneWord t)
+  /-- Mode 1 inline SIMD `drop()` on closed-epoch handle, guarded on `dropWord`. -/
+  | mode1DropClosed {c : ConcreteState} (t : String) (ht : t ∈ ts) (md : Nat)
+      (hbit : (((c.dropWord t + 1) ^^^ c.globalWord) ^^^ STREAM_L1_BIT) >>> 8 = 0)
+      (hdm : c.dropMode t = .mode1 c.globalEpoch md)
       (hlp : c.loadPinned t = -1) (hhc : c.heldClosed t ≥ 1) :
       ConcreteStep ts c { c with
+        dropMode := upd c.dropMode t (.mode1 c.globalEpoch (md + 1))
         sketchEven := if (c.globalEpoch : Int) % 2 = 0 then upd c.sketchEven t (c.sketchEven t - 1) else c.sketchEven
         sketchOdd := if (c.globalEpoch : Int) % 2 ≠ 0 then upd c.sketchOdd t (c.sketchOdd t - 1) else c.sketchOdd
         heldClosed := upd c.heldClosed t (c.heldClosed t - 1) }
 
-  /-- Mode 1 frameless leaf SIMD `drop()` on next-epoch handle. -/
-  | mode1DropNext {c : ConcreteState} (t : String) (ht : t ∈ ts)
-      (hbit : c.globalWord ||| STREAM_L1_BIT = c.cloneWord t)
+  /-- Mode 1 inline SIMD `drop()` on next-epoch handle, guarded on `dropWord`. -/
+  | mode1DropNext {c : ConcreteState} (t : String) (ht : t ∈ ts) (md : Nat)
+      (hbit : (((c.dropWord t + 1) ^^^ c.globalWord) ^^^ STREAM_L1_BIT) >>> 8 = 0)
+      (hdm : c.dropMode t = .mode1 c.globalEpoch md)
       (hset : c.settling = true) (hlp : c.loadPinned t = -1) (hhn : c.heldNext t ≥ 1) :
       ConcreteStep ts c { c with
+        dropMode := upd c.dropMode t (.mode1 c.globalEpoch (md + 1))
         sketchEven := if (c.globalEpoch : Int) % 2 = 0 then upd c.sketchEven t (c.sketchEven t - 1) else c.sketchEven
         sketchOdd := if (c.globalEpoch : Int) % 2 ≠ 0 then upd c.sketchOdd t (c.sketchOdd t - 1) else c.sketchOdd
         heldNext := upd c.heldNext t (c.heldNext t - 1) }
+
+  /-- Mode 1 stride flush (`report_mode1_stride_with_cold`): resets both split Mode-1 counters
+      to the next adaptive base `newBase < MAX_M1_CNT` (refines to a stuttering step). -/
+  | mode1StrideReset {c : ConcreteState} (t : String) (ht : t ∈ ts) (newBase : Nat)
+      (hbit : ((c.cloneWord t ^^^ (c.globalWord ||| STREAM_L1_BIT)) >>> 8) = 0)
+      (hnb : newBase < MAX_M1_CNT) :
+      ConcreteStep ts c { c with
+        cloneMode := upd c.cloneMode t (.mode1 c.globalEpoch newBase)
+        dropMode := upd c.dropMode t (.mode1 c.globalEpoch newBase) }
 
   /-- Bit-63 Global Overflow Guard (`report_net_balance` / `sync_epoch_or_mode` same-epoch Mode 2 switch). -/
   | enterMode2SameEpoch {c : ConcreteState} (t : String) (ht : t ∈ ts)
@@ -2464,9 +2632,9 @@ theorem concrete_step_refines {ts : List String} {c c' : ConcreteState}
           by_cases hev : (ep : Int) % 2 = 0 <;> simp [hev] <;> omega
         · by_cases hev : (ep : Int) % 2 = 0 <;> simp [hev, upd_ne _ _ _ _ hut, frontDelta]
 
-  | promoteMode0ToMode1 t ht ep cc hcm =>
+  | promoteMode0ToMode1 t ht ep cc baseCnt hcm hbc =>
     have ⟨hcmV, _⟩ := hc.modes_valid t ht; rw [hcm] at hcmV
-    have hm1V : (LocalMode.mode1 ep).valid := hcmV.1
+    have hm1V : (LocalMode.mode1 ep baseCnt).valid := ⟨hcmV.1, hbc⟩
     constructor
     · refine ⟨hc.globalEpoch_bound, ?_, ?_, ?_, ?_, ?_⟩
       · intro u hu; dsimp
@@ -2513,105 +2681,245 @@ theorem concrete_step_refines {ts : List String} {c c' : ConcreteState}
           by_cases hev : (ep : Int) % 2 = 0 <;> simp [hev] <;> omega
         · by_cases hev : (ep : Int) % 2 = 0 <;> simp [hev, upd_ne _ _ _ _ hut, frontDelta]
 
-  | mode1Clone src dst hsrc hdst hbit hlp hheld =>
-    have ⟨hcmV, _⟩ := hc.modes_valid src hsrc
-    have ⟨hcmEq, _⟩ := (mode1_slow_check_iff hcmV hc.globalEpoch_bound).mp hbit
+  | mode1Clone src dst hsrc hdst mc hbit hcm hlp hheld =>
+    have ⟨hcmV, hdmV⟩ := hc.modes_valid src hsrc
+    have ⟨cnt', hcmEq, _, hlt⟩ := (mode1_fast_check_iff hcmV hc.globalEpoch_bound).mp hbit
+    have hmc : mc = cnt' := by rw [hcm] at hcmEq; cases hcmEq; rfl
+    subst hmc
+    have hm1V : (LocalMode.mode1 c.globalEpoch (mc + 1)).valid := ⟨hc.globalEpoch_bound, by omega⟩
+    have hls_src := hc.modes_lockstep src hsrc
+    rw [hcm] at hls_src
+    have hfl_src := hc.non_mode0_flushed src hsrc (fun _ _ h => by rw [hcm] at h; cases h)
     constructor
-    · exact ⟨hc.globalEpoch_bound, hc.modes_valid, hc.modes_lockstep, hc.non_mode0_flushed, hc.empty_ptr_zero_cnt, hc.outside_zero⟩
+    · refine ⟨hc.globalEpoch_bound, ?_, ?_, ?_, ?_, hc.outside_zero⟩
+      · intro u hu; dsimp
+        by_cases hus : u = src
+        · subst hus; simp [hm1V, hdmV]
+        · simp [upd_ne _ _ _ _ hus]; exact hc.modes_valid u hu
+      · intro u hu; dsimp
+        by_cases hus : u = src
+        · subst hus; simp only [upd_same]; cases hdm : c.dropMode u <;> simp [hdm, modesLockstep] at hls_src ⊢; exact hls_src
+        · simp [upd_ne _ _ _ _ hus]; exact hc.modes_lockstep u hu
+      · intro u hu hne; dsimp at hne ⊢
+        by_cases hus : u = src
+        · subst hus; exact hfl_src
+        · simp [upd_ne _ _ _ _ hus] at hne; exact hc.non_mode0_flushed u hu hne
+      · intro u hu hz; dsimp at hz ⊢
+        by_cases hus : u = src
+        · subst hus; simp [modeCnt]; exact (hc.empty_ptr_zero_cnt u hu hz).2
+        · simp [upd_ne _ _ _ _ hus]; exact hc.empty_ptr_zero_cnt u hu hz
     · left
-      have hactA : (refine c).active src = true := by simp [refine, hcmEq, isActiveMode]
-      have hepA : (refine c).localEpoch src = (refine c).globalEpoch := by simp [refine, hcmEq, modeEpoch]
+      have hactA : (refine c).active src = true := by simp [refine, hcm, isActiveMode]
+      have hepA : (refine c).localEpoch src = (refine c).globalEpoch := by simp [refine, hcm, modeEpoch]
       have hheldA : if (refine c).settling = true ∧ (refine c).localEpoch src = (refine c).globalEpoch
           then (refine c).heldClosed src + (refine c).heldNext src ≥ 1
-          else (refine c).heldClosed src ≥ 1 := by simpa [refine, hcmEq, modeEpoch] using hheld
+          else (refine c).heldClosed src ≥ 1 := by simpa [refine, hcm, modeEpoch] using hheld
       have hstepA := AbstractStep.cloneAndSend (ts := ts) src dst hsrc hdst hactA hlp hheldA
       refine abs_step_eq hstepA ?_
       apply abs_eq_of_fields <;> try rfl
-      · dsimp only [refine]; simp only [hcmEq, modeEpoch, and_true]; by_cases hs : c.settling = true <;> simp [hs]
-      · dsimp only [refine]; simp only [hcmEq, modeEpoch, and_true]; by_cases hs : c.settling = true <;> simp [hs]
+      · funext u; dsimp [refine]
+        by_cases hus : u = src
+        · subst hus; simp [hcm, isActiveMode]
+        · simp [upd_ne _ _ _ _ hus]
+      · funext u; dsimp [refine]
+        by_cases hus : u = src
+        · subst hus; simp [hcm, modeEpoch]
+        · simp [upd_ne _ _ _ _ hus]
+      · dsimp only [refine]; simp only [hcm, modeEpoch, and_true]; by_cases hs : c.settling = true <;> simp [hs]
+      · dsimp only [refine]; simp only [hcm, modeEpoch, and_true]; by_cases hs : c.settling = true <;> simp [hs]
       · dsimp only
         by_cases hev : (c.globalEpoch : Int) % 2 = 0
-        · have hevA : (refine c).localEpoch src % 2 = 0 := by simp [refine, hcmEq, modeEpoch, hev]
+        · have hevA : (refine c).localEpoch src % 2 = 0 := by simp [refine, hcm, modeEpoch, hev]
           rw [ite_pos hevA]; funext u; dsimp only [refine, frontDelta]; rw [ite_pos hev]
           by_cases hus : u = src
-          · subst hus; simp only [upd_same]; omega
+          · subst hus; simp only [upd_same, hcm, isActiveMode, modeEpoch, modeCnt]; omega
           · simp only [upd_ne _ _ _ _ hus]
-        · have hevA : ¬((refine c).localEpoch src % 2 = 0) := by simp [refine, hcmEq, modeEpoch, hev]
+        · have hevA : ¬((refine c).localEpoch src % 2 = 0) := by simp [refine, hcm, modeEpoch, hev]
           rw [ite_neg hevA]; funext u; dsimp only [refine, frontDelta]; rw [ite_neg hev]
+          by_cases hus : u = src
+          · subst hus; simp only [upd_same, hcm, isActiveMode, modeEpoch, modeCnt]
+          · simp only [upd_ne _ _ _ _ hus]
       · dsimp only
         by_cases hev : (c.globalEpoch : Int) % 2 = 0
         · have hne : ¬((c.globalEpoch : Int) % 2 ≠ 0) := by omega
-          have hevA : ¬((refine c).localEpoch src % 2 ≠ 0) := by simp [refine, hcmEq, modeEpoch, hev]
+          have hevA : ¬((refine c).localEpoch src % 2 ≠ 0) := by simp [refine, hcm, modeEpoch, hev]
           rw [ite_neg hevA]; funext u; dsimp only [refine, frontDelta]; rw [ite_neg hne]
+          by_cases hus : u = src
+          · subst hus; simp only [upd_same, hcm, isActiveMode, modeEpoch, modeCnt]
+          · simp only [upd_ne _ _ _ _ hus]
         · have hne : (c.globalEpoch : Int) % 2 ≠ 0 := hev
-          have hevA : (refine c).localEpoch src % 2 ≠ 0 := by simp [refine, hcmEq, modeEpoch, hev]
+          have hevA : (refine c).localEpoch src % 2 ≠ 0 := by simp [refine, hcm, modeEpoch, hev]
           rw [ite_pos hevA]; funext u; dsimp only [refine, frontDelta]; rw [ite_pos hne]
           by_cases hus : u = src
-          · subst hus; simp only [upd_same]; omega
+          · subst hus; simp only [upd_same, hcm, isActiveMode, modeEpoch, modeCnt]; omega
           · simp only [upd_ne _ _ _ _ hus]
 
-  | mode1DropClosed t ht hbit hlp hhc =>
-    have ⟨hcmV, _⟩ := hc.modes_valid t ht
-    have ⟨hcmEq, _⟩ := (mode1_slow_check_iff hcmV hc.globalEpoch_bound).mp hbit
+  | mode1DropClosed t ht md hbit hdm hlp hhc =>
+    have ⟨hcmV, hdmV⟩ := hc.modes_valid t ht
+    have ⟨cnt', hdmEq, _, hlt⟩ := (mode1_fast_check_iff hdmV hc.globalEpoch_bound).mp hbit
+    have hmd : md = cnt' := by rw [hdm] at hdmEq; cases hdmEq; rfl
+    subst hmd
+    have hm1V : (LocalMode.mode1 c.globalEpoch (md + 1)).valid := ⟨hc.globalEpoch_bound, by omega⟩
+    have hls_t := hc.modes_lockstep t ht
+    rw [hdm] at hls_t
+    have hcm_m1 : ∃ mc, c.cloneMode t = .mode1 c.globalEpoch mc := by
+      cases hcm : c.cloneMode t <;> simp [hcm, modesLockstep] at hls_t
+      rename_i ep mc; exact ⟨mc, by rw [hls_t]⟩
+    rcases hcm_m1 with ⟨mc, hcm⟩
     constructor
-    · exact ⟨hc.globalEpoch_bound, hc.modes_valid, hc.modes_lockstep, hc.non_mode0_flushed, hc.empty_ptr_zero_cnt, hc.outside_zero⟩
+    · refine ⟨hc.globalEpoch_bound, ?_, ?_, ?_, ?_, hc.outside_zero⟩
+      · intro u hu; dsimp
+        by_cases hut : u = t
+        · subst hut; simp [hcmV, hm1V]
+        · simp [upd_ne _ _ _ _ hut]; exact hc.modes_valid u hu
+      · intro u hu; dsimp
+        by_cases hut : u = t
+        · subst hut; simp [hcm, modesLockstep]
+        · simp [upd_ne _ _ _ _ hut]; exact hc.modes_lockstep u hu
+      · intro u hu hne; exact hc.non_mode0_flushed u hu hne
+      · intro u hu hz; dsimp at hz ⊢
+        by_cases hut : u = t
+        · subst hut; simp [modeCnt]; exact (hc.empty_ptr_zero_cnt u hu hz).1
+        · simp [upd_ne _ _ _ _ hut]; exact hc.empty_ptr_zero_cnt u hu hz
     · left
-      have hactA : (refine c).active t = true := by simp [refine, hcmEq, isActiveMode]
+      have hactA : (refine c).active t = true := by simp [refine, hcm, isActiveMode]
       have hstepA := AbstractStep.dropClosed (ts := ts) t ht hactA hlp hhc
       refine abs_step_eq hstepA ?_
       apply abs_eq_of_fields <;> try rfl
       · dsimp only
         by_cases hev : (c.globalEpoch : Int) % 2 = 0
-        · have hevA : (refine c).localEpoch t % 2 = 0 := by simp [refine, hcmEq, modeEpoch, hev]
+        · have hevA : (refine c).localEpoch t % 2 = 0 := by simp [refine, hcm, modeEpoch, hev]
           rw [ite_pos hevA]; funext u; dsimp only [refine, frontDelta]; rw [ite_pos hev]
           by_cases hut : u = t
-          · subst hut; simp only [upd_same]; omega
+          · subst hut; simp only [upd_same, hdm, modeCnt]; omega
           · simp only [upd_ne _ _ _ _ hut]
-        · have hevA : ¬((refine c).localEpoch t % 2 = 0) := by simp [refine, hcmEq, modeEpoch, hev]
+        · have hevA : ¬((refine c).localEpoch t % 2 = 0) := by simp [refine, hcm, modeEpoch, hev]
           rw [ite_neg hevA]; funext u; dsimp only [refine, frontDelta]; rw [ite_neg hev]
+          by_cases hut : u = t
+          · subst hut; simp only [upd_same, hdm, modeCnt]
+          · simp only [upd_ne _ _ _ _ hut]
       · dsimp only
         by_cases hev : (c.globalEpoch : Int) % 2 = 0
         · have hne : ¬((c.globalEpoch : Int) % 2 ≠ 0) := by omega
-          have hevA : ¬((refine c).localEpoch t % 2 ≠ 0) := by simp [refine, hcmEq, modeEpoch, hev]
+          have hevA : ¬((refine c).localEpoch t % 2 ≠ 0) := by simp [refine, hcm, modeEpoch, hev]
           rw [ite_neg hevA]; funext u; dsimp only [refine, frontDelta]; rw [ite_neg hne]
+          by_cases hut : u = t
+          · subst hut; simp only [upd_same, hdm, modeCnt]
+          · simp only [upd_ne _ _ _ _ hut]
         · have hne : (c.globalEpoch : Int) % 2 ≠ 0 := hev
-          have hevA : (refine c).localEpoch t % 2 ≠ 0 := by simp [refine, hcmEq, modeEpoch, hev]
+          have hevA : (refine c).localEpoch t % 2 ≠ 0 := by simp [refine, hcm, modeEpoch, hev]
           rw [ite_pos hevA]; funext u; dsimp only [refine, frontDelta]; rw [ite_pos hne]
           by_cases hut : u = t
-          · subst hut; simp only [upd_same]; omega
+          · subst hut; simp only [upd_same, hdm, modeCnt]; omega
           · simp only [upd_ne _ _ _ _ hut]
 
-  | mode1DropNext t ht hbit hset hlp hhn =>
-    have ⟨hcmV, _⟩ := hc.modes_valid t ht
-    have ⟨hcmEq, _⟩ := (mode1_slow_check_iff hcmV hc.globalEpoch_bound).mp hbit
+  | mode1DropNext t ht md hbit hdm hset hlp hhn =>
+    have ⟨hcmV, hdmV⟩ := hc.modes_valid t ht
+    have ⟨cnt', hdmEq, _, hlt⟩ := (mode1_fast_check_iff hdmV hc.globalEpoch_bound).mp hbit
+    have hmd : md = cnt' := by rw [hdm] at hdmEq; cases hdmEq; rfl
+    subst hmd
+    have hm1V : (LocalMode.mode1 c.globalEpoch (md + 1)).valid := ⟨hc.globalEpoch_bound, by omega⟩
+    have hls_t := hc.modes_lockstep t ht
+    rw [hdm] at hls_t
+    have hcm_m1 : ∃ mc, c.cloneMode t = .mode1 c.globalEpoch mc := by
+      cases hcm : c.cloneMode t <;> simp [hcm, modesLockstep] at hls_t
+      rename_i ep mc; exact ⟨mc, by rw [hls_t]⟩
+    rcases hcm_m1 with ⟨mc, hcm⟩
     constructor
-    · exact ⟨hc.globalEpoch_bound, hc.modes_valid, hc.modes_lockstep, hc.non_mode0_flushed, hc.empty_ptr_zero_cnt, hc.outside_zero⟩
+    · refine ⟨hc.globalEpoch_bound, ?_, ?_, ?_, ?_, hc.outside_zero⟩
+      · intro u hu; dsimp
+        by_cases hut : u = t
+        · subst hut; simp [hcmV, hm1V]
+        · simp [upd_ne _ _ _ _ hut]; exact hc.modes_valid u hu
+      · intro u hu; dsimp
+        by_cases hut : u = t
+        · subst hut; simp [hcm, modesLockstep]
+        · simp [upd_ne _ _ _ _ hut]; exact hc.modes_lockstep u hu
+      · intro u hu hne; exact hc.non_mode0_flushed u hu hne
+      · intro u hu hz; dsimp at hz ⊢
+        by_cases hut : u = t
+        · subst hut; simp [modeCnt]; exact (hc.empty_ptr_zero_cnt u hu hz).1
+        · simp [upd_ne _ _ _ _ hut]; exact hc.empty_ptr_zero_cnt u hu hz
     · left
-      have hactA : (refine c).active t = true := by simp [refine, hcmEq, isActiveMode]
-      have hepA : (refine c).localEpoch t = (refine c).globalEpoch := by simp [refine, hcmEq, modeEpoch]
+      have hactA : (refine c).active t = true := by simp [refine, hcm, isActiveMode]
+      have hepA : (refine c).localEpoch t = (refine c).globalEpoch := by simp [refine, hcm, modeEpoch]
       have hstepA := AbstractStep.dropNext (ts := ts) t ht hactA hset hepA hlp hhn
       refine abs_step_eq hstepA ?_
       apply abs_eq_of_fields <;> try rfl
       · dsimp only
         by_cases hev : (c.globalEpoch : Int) % 2 = 0
-        · have hevA : (refine c).localEpoch t % 2 = 0 := by simp [refine, hcmEq, modeEpoch, hev]
+        · have hevA : (refine c).localEpoch t % 2 = 0 := by simp [refine, hcm, modeEpoch, hev]
           rw [ite_pos hevA]; funext u; dsimp only [refine, frontDelta]; rw [ite_pos hev]
           by_cases hut : u = t
-          · subst hut; simp only [upd_same]; omega
+          · subst hut; simp only [upd_same, hdm, modeCnt]; omega
           · simp only [upd_ne _ _ _ _ hut]
-        · have hevA : ¬((refine c).localEpoch t % 2 = 0) := by simp [refine, hcmEq, modeEpoch, hev]
+        · have hevA : ¬((refine c).localEpoch t % 2 = 0) := by simp [refine, hcm, modeEpoch, hev]
           rw [ite_neg hevA]; funext u; dsimp only [refine, frontDelta]; rw [ite_neg hev]
+          by_cases hut : u = t
+          · subst hut; simp only [upd_same, hdm, modeCnt]
+          · simp only [upd_ne _ _ _ _ hut]
       · dsimp only
         by_cases hev : (c.globalEpoch : Int) % 2 = 0
         · have hne : ¬((c.globalEpoch : Int) % 2 ≠ 0) := by omega
-          have hevA : ¬((refine c).localEpoch t % 2 ≠ 0) := by simp [refine, hcmEq, modeEpoch, hev]
+          have hevA : ¬((refine c).localEpoch t % 2 ≠ 0) := by simp [refine, hcm, modeEpoch, hev]
           rw [ite_neg hevA]; funext u; dsimp only [refine, frontDelta]; rw [ite_neg hne]
+          by_cases hut : u = t
+          · subst hut; simp only [upd_same, hdm, modeCnt]
+          · simp only [upd_ne _ _ _ _ hut]
         · have hne : (c.globalEpoch : Int) % 2 ≠ 0 := hev
-          have hevA : (refine c).localEpoch t % 2 ≠ 0 := by simp [refine, hcmEq, modeEpoch, hev]
+          have hevA : (refine c).localEpoch t % 2 ≠ 0 := by simp [refine, hcm, modeEpoch, hev]
           rw [ite_pos hevA]; funext u; dsimp only [refine, frontDelta]; rw [ite_pos hne]
           by_cases hut : u = t
-          · subst hut; simp only [upd_same]; omega
+          · subst hut; simp only [upd_same, hdm, modeCnt]; omega
           · simp only [upd_ne _ _ _ _ hut]
+
+  | mode1StrideReset t ht newBase hbit hnb =>
+    have ⟨hcmV, _⟩ := hc.modes_valid t ht
+    have ⟨mc, hcm, _⟩ := (mode1_slow_check_iff hcmV hc.globalEpoch_bound).mp hbit
+    have hm1V : (LocalMode.mode1 c.globalEpoch newBase).valid := ⟨hc.globalEpoch_bound, hnb⟩
+    have hfl_t := hc.non_mode0_flushed t ht (fun _ _ h => by rw [hcm] at h; cases h)
+    have hls_t := hc.modes_lockstep t ht
+    rw [hcm] at hls_t
+    have hdm_m1 : ∃ md, c.dropMode t = .mode1 c.globalEpoch md := by
+      cases hdm : c.dropMode t <;> simp [hdm, modesLockstep] at hls_t
+      rename_i ep md; exact ⟨md, by rw [← hls_t]⟩
+    rcases hdm_m1 with ⟨md, hdm⟩
+    constructor
+    · refine ⟨hc.globalEpoch_bound, ?_, ?_, ?_, ?_, hc.outside_zero⟩
+      · intro u hu; dsimp
+        by_cases hut : u = t
+        · subst hut; simp [hm1V]
+        · simp [upd_ne _ _ _ _ hut]; exact hc.modes_valid u hu
+      · intro u hu; dsimp
+        by_cases hut : u = t
+        · subst hut; simp [modesLockstep]
+        · simp [upd_ne _ _ _ _ hut]; exact hc.modes_lockstep u hu
+      · intro u hu hne; dsimp at hne ⊢
+        by_cases hut : u = t
+        · subst hut; exact hfl_t
+        · simp [upd_ne _ _ _ _ hut] at hne; exact hc.non_mode0_flushed u hu hne
+      · intro u hu hz; dsimp at hz ⊢
+        by_cases hut : u = t
+        · subst hut; simp [modeCnt]
+        · simp [upd_ne _ _ _ _ hut]; exact hc.empty_ptr_zero_cnt u hu hz
+    · right
+      apply abs_eq_of_fields <;> try rfl
+      · funext u; dsimp [refine]
+        by_cases hut : u = t
+        · subst hut; simp [hcm, isActiveMode]
+        · simp [upd_ne _ _ _ _ hut]
+      · funext u; dsimp [refine]
+        by_cases hut : u = t
+        · subst hut; simp [hcm, modeEpoch]
+        · simp [upd_ne _ _ _ _ hut]
+      · funext u; dsimp [refine, frontDelta]
+        by_cases hut : u = t
+        · subst hut; simp [hcm, hdm, isActiveMode, modeEpoch, modeCnt]
+        · simp [upd_ne _ _ _ _ hut]
+      · funext u; dsimp [refine, frontDelta]
+        by_cases hut : u = t
+        · subst hut; simp [hcm, hdm, isActiveMode, modeEpoch, modeCnt]
+        · simp [upd_ne _ _ _ _ hut]
 
   | enterMode2SameEpoch t ht hact heq =>
     have hm2V : (LocalMode.mode2 c.globalEpoch).valid := hc.globalEpoch_bound

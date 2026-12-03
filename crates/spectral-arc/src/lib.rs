@@ -71,5 +71,7 @@ pub use arc::SpectralArc;
 pub use atomic::AtomicSpectralArc;
 pub use epoch::{
     BUCKET_COUNT, Domain, SettleMetrics, SettleStats, SettlerHandle, domain, live_objects,
-    quiescent, quiescent_scope, reset_for_miri_teardown, settle_epoch, settle_full, spawn_settler,
+    quiescent, quiescent_scope, settle_epoch, settle_full, spawn_settler,
 };
+#[cfg(miri)]
+pub use epoch::reset_for_miri_teardown;

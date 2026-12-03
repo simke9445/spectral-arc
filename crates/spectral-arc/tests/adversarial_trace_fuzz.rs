@@ -610,15 +610,16 @@ fn run_atomic_relay_and_resurrection(rec: &Arc<TraceRecorder>, seed: u64) {
 /// Exercises Transition 4 (Mode 1 -> Mode 2 Bit-63 Global Overflow Guard burst)
 /// AND Transition 9 (multi-round alloc -> reclaim slab/address recycling ABA check).
 fn run_overflow_and_slab_recycling(rec: &Arc<TraceRecorder>, seed: u64) {
-    // Round 1: Allocate 2,000 objects, settle so all have settled_rc == 1, then drop all 2,000
-    // in ONE single epoch across 2 threads so NET_BALANCE_LIMIT triggers Bit-63 Mode 2 overflow!
-    let mut batch1: Vec<TracedHandle> = (0..2_000u64)
+    // Round 1: Allocate 4,000 objects (> 3,430 3-core capacity), settle so all have settled_rc == 1,
+    // then drop all 4,000 in ONE single epoch across 2 threads so the Linear-Counting guard triggers
+    // Bit-63 Mode 2 overflow!
+    let mut batch1: Vec<TracedHandle> = (0..4_000u64)
         .map(|i| rec.create_handle(seed.wrapping_add(60_000 + i)))
         .collect();
     quiescent();
     rec.settle_full_traced();
 
-    let batch1_b = batch1.split_off(1_000);
+    let batch1_b = batch1.split_off(2_000);
     let t_b = thread::spawn(move || {
         for h in batch1_b {
             drop(h);

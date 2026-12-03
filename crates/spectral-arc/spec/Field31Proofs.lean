@@ -35,6 +35,11 @@ def addLazy (acc v : Nat) : Nat :=
   let s := acc + v
   (s % 2^31) + (s / 2^31)
 
+/-- Exact bit-level model of `field31::merge_and_zero_slice` (`(b & Q31) + (b >> 31)` folded into `a`). -/
+def mergeLazy (a b : Nat) : Nat :=
+  let v := (b % 2^31) + (b / 2^31)
+  addLazy a v
+
 /-- Exact bit-level model of `field31::mul_lazy(a, b)`. -/
 def mulLazy (a b : Nat) : Nat :=
   let prod := a * b
@@ -80,6 +85,23 @@ theorem add_lazy_bound (acc v : Nat) (hacc : acc ≤ Q31 + 1) (hv : v ≤ Q31) :
 theorem add_lazy_mod (acc v : Nat) : addLazy acc v % Q31 = (acc + v) % Q31 := by
   unfold addLazy
   exact mersenne_fold_mod (acc + v)
+
+/-- P5(b4): Single lazy fold reduces any lane `b ≤ Q31 + 1` strictly into `≤ Q31`, so
+    `merge_and_zero_slice` and `check_global_guard` never overflow `u32` when merging two banks! -/
+theorem fold_lazy_le_Q31 (b : Nat) (hb : b ≤ Q31 + 1) : (b % 2^31) + (b / 2^31) ≤ Q31 := by
+  unfold Q31 at *
+  omega
+
+/-- P5(b5): Branchless SIMD `mergeLazy(a, b)` preserves `≤ Q31 + 1`, never overflows `u32`,
+    and is exact modulo `Q31` for all `a, b ≤ Q31 + 1`. -/
+theorem merge_lazy_sound (a b : Nat) (ha : a ≤ Q31 + 1) (hb : b ≤ Q31 + 1) :
+    a + ((b % 2^31) + (b / 2^31)) ≤ 2^32 - 1 ∧
+    mergeLazy a b ≤ Q31 + 1 ∧
+    mergeLazy a b % Q31 = (a + b) % Q31 := by
+  have hv : (b % 2^31) + (b / 2^31) ≤ Q31 := fold_lazy_le_Q31 b hb
+  refine ⟨add_lazy_no_u32_overflow a _ ha hv, add_lazy_bound a _ ha hv, ?_⟩
+  unfold mergeLazy
+  rw [add_lazy_mod, Nat.add_mod, mersenne_fold_mod b, ← Nat.add_mod]
 
 /-- P5(a1): Strict bound `mul_lazy(a, b) ≤ Q31` for all `a ≤ Q31, b ≤ Q31`.
     Guarantees `Q31 - p2` and `Q31 - p3` in `field31::drop_powers` NEVER underflow! -/
@@ -146,6 +168,8 @@ theorem hankel_zero_sum_nonvanishing (p1 p2 d1 : Int) :
 #print axioms add_lazy_no_u32_overflow
 #print axioms add_lazy_bound
 #print axioms add_lazy_mod
+#print axioms fold_lazy_le_Q31
+#print axioms merge_lazy_sound
 #print axioms mul_lazy_bound
 #print axioms mul_lazy_mod
 #print axioms sqrt_mod_exponent_identity

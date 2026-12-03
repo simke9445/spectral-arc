@@ -1,6 +1,7 @@
 //! [`SpectralArc<T>`]: 8-byte zero-atomic, constant-L1-space concurrent smart pointer.
 
 use crate::epoch::{self, BoxMeta};
+use crate::slab;
 use std::borrow::Borrow;
 use std::cmp::Ordering as CmpOrdering;
 use std::fmt;
@@ -49,14 +50,13 @@ impl<T> SpectralArc<T> {
         let (id, slot_ptr) = epoch::alloc_id_and_slot();
         let meta = epoch::precompute_box_meta(id);
         let raw = Box::into_raw(Box::new(ArcBox { meta, data }));
-        // SAFETY: `slot_ptr` is exclusively reserved by `id` until `alive.store(true, Release)`.
+        // SAFETY: `slot_ptr` is exclusively reserved by `id` until `state.store(ALIVE_BIT, Release)`.
         unsafe {
             let slot = &*slot_ptr;
             *slot.refcount.get() = 1;
             *slot.raw_ptr.get() = raw.cast::<u8>();
-            *slot.drop_fn.get() = drop_box::<T>;
-            *slot.zero_since_epoch.get() = u64::MAX;
-            slot.alive.store(true, Ordering::Release);
+            *slot.drop_fn.get() = Some(drop_box::<T>);
+            slot.state.store(slab::ALIVE_BIT, Ordering::Release);
         }
         Self {
             // SAFETY: `Box::into_raw` always returns a non-null pointer.

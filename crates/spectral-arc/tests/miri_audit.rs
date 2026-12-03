@@ -5,9 +5,11 @@
 //! cargo +nightly-2026-08-21 miri test -p spectral-arc --test miri_audit -- --test-threads=1
 //! ```
 
+#[cfg(miri)]
+use spectral_arc::reset_for_miri_teardown;
 use spectral_arc::{
-    AtomicSpectralArc, SpectralArc, live_objects, quiescent, quiescent_scope,
-    reset_for_miri_teardown, settle_epoch, settle_full,
+    AtomicSpectralArc, SpectralArc, live_objects, quiescent, quiescent_scope, settle_epoch,
+    settle_full,
 };
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -131,28 +133,74 @@ fn miri_full_lifecycle_multithread_atomic_overflow_and_zero_leaks() {
         assert_eq!(live_objects(), 0);
     }
 
-    // 3. Mode 2 Bit-63 Overflow Guard + Multi-Segment Slab Allocation + ID Recycling
+    // 3. Mode 1 Streaming (`publish_s1_snap` + `check_global_guard` + Degree-2 peeling)
+    //    followed by Mode 2 Bit-63 Overflow Guard + OverflowMap + ID Recycling (all on exact
+    //    real production constants — zero `cfg(miri)` constants in library code!).
     {
-        let burst_drops = Arc::new(AtomicU64::new(0));
-        // Under Miri: BUCKET_COUNT = 64, SEG_SIZE = 256, NET_OVERFLOW_THRESHOLD = 40.
-        // Under native: BUCKET_COUNT = 2048, NET_OVERFLOW_THRESHOLD = 1280.
-        let burst_n: u64 = if cfg!(miri) { 300 } else { 4_000 };
-        let burst: Vec<SpectralArc<Tracked>> = (0..burst_n)
+        // 3a. Exercise Mode 0 -> Mode 1 promotion, Mode-1 stride guard (256 ops), `publish_s1_snap`
+        // (Tree Borrows provenance check!), `check_global_guard`, and Degree-2 Berlekamp-Massey peel.
+        let m1_drops = Arc::new(AtomicU64::new(0));
+        let m1_objs: Vec<SpectralArc<Tracked>> = (0..100)
             .map(|i| {
                 SpectralArc::new(Tracked {
-                    id: i,
-                    drops: Arc::clone(&burst_drops),
+                    id: 5000 + i,
+                    drops: Arc::clone(&m1_drops),
                 })
             })
             .collect();
-        drop(burst);
+        let mut m1_clones = Vec::with_capacity(300);
+        for _pass in 0..3 {
+            for o in &m1_objs {
+                m1_clones.push(o.clone());
+            }
+        }
+        drop(m1_clones);
+        drop(m1_objs);
+        quiescent();
+        let st_m1 = settle_full();
+        assert_eq!(st_m1.residual_buckets, 0);
+        assert_eq!(m1_drops.load(Ordering::SeqCst), 100);
+        assert_eq!(live_objects(), 0);
+
+        // 3b. Exercise Mode 2 Bit-63 Overflow Guard (`GLOBAL_NET_BALANCE >= NET_OVERFLOW_HARD = 2048`
+        // via 16 L0 evictions of +128 clones each) + Mode 2 `OverflowMap` + ID recycling!
+        let ov_drops = Arc::new(AtomicU64::new(0));
+        let ov_objs: Vec<SpectralArc<Tracked>> = (0..128)
+            .map(|i| {
+                SpectralArc::new(Tracked {
+                    id: 6000 + i,
+                    drops: Arc::clone(&ov_drops),
+                })
+            })
+            .collect();
+        let mut retained_clones = Vec::with_capacity(64 * 128 + 64);
+        // Fill all 64 L0 slots with +128 deltas (fast Mode 0 inline hits -> ~8K tiny increments).
+        for o in &ov_objs[..64] {
+            for _ in 0..128 {
+                retained_clones.push(o.clone());
+            }
+        }
+        // Touching the next 64 objects evicts 16 entries of +128 => GLOBAL_NET_BALANCE = 2048
+        // => fires real Bit-63 OVERFLOW_MODE_BIT, then streams remaining clones into OverflowMap!
+        for o in &ov_objs[64..] {
+            retained_clones.push(o.clone());
+        }
         quiescent();
         let st1 = settle_epoch();
         assert_eq!(st1.residual_buckets, 0);
-        assert!(st1.overflow_triggered, "bit-63 overflow guard must fire on burst");
+        assert!(
+            st1.overflow_triggered,
+            "bit-63 overflow guard must fire when GLOBAL_NET_BALANCE >= 2048"
+        );
+        assert!(st1.spill_entries > 0, "Mode 2 OverflowMap must drain spilled deltas");
+        assert_eq!(ov_drops.load(Ordering::SeqCst), 0, "objects still held by retained_clones");
+
+        drop(retained_clones);
+        drop(ov_objs);
+        quiescent();
         let st2 = settle_full();
         assert_eq!(st2.residual_buckets, 0);
-        assert_eq!(burst_drops.load(Ordering::SeqCst), burst_n);
+        assert_eq!(ov_drops.load(Ordering::SeqCst), 128);
         assert_eq!(live_objects(), 0);
 
         // Allocate again to verify recycled IDs work with zero ABA issues
@@ -176,9 +224,28 @@ fn miri_full_lifecycle_multithread_atomic_overflow_and_zero_leaks() {
         assert_eq!(live_objects(), 0);
     }
 
-    // 3b. Native-only 20-bit inline counter guard saturation (`> 2^20 = 1,048,576` ops in 1 epoch)
+    // 3c. Native-only 4,000-object Mode-1 Linear-Counting overflow burst + 20-bit counter saturation
     #[cfg(not(miri))]
     {
+        let burst_drops = Arc::new(AtomicU64::new(0));
+        let burst: Vec<SpectralArc<Tracked>> = (0..4_000u64)
+            .map(|i| {
+                SpectralArc::new(Tracked {
+                    id: i,
+                    drops: Arc::clone(&burst_drops),
+                })
+            })
+            .collect();
+        drop(burst);
+        quiescent();
+        let st1 = settle_epoch();
+        assert_eq!(st1.residual_buckets, 0);
+        assert!(st1.overflow_triggered, "Mode 1 Linear-Counting guard must fire on 4K burst");
+        let st2 = settle_full();
+        assert_eq!(st2.residual_buckets, 0);
+        assert_eq!(burst_drops.load(Ordering::SeqCst), 4_000);
+        assert_eq!(live_objects(), 0);
+
         const OVER_20BIT: usize = (1 << 20) + 64;
         let sat_drops = Arc::new(AtomicU64::new(0));
         let s = SpectralArc::new(Tracked {
@@ -230,6 +297,9 @@ fn miri_full_lifecycle_multithread_atomic_overflow_and_zero_leaks() {
     }
 
     // 4. Clean teardown of static slab segments so Miri proves ZERO leaked bytes!
+    #[cfg(miri)]
     // SAFETY: All spawned worker threads have been joined and `live_objects() == 0`.
-    unsafe { reset_for_miri_teardown() };
+    unsafe {
+        reset_for_miri_teardown();
+    }
 }

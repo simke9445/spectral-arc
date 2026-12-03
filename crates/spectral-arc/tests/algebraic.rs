@@ -141,3 +141,41 @@ fn test_degree2_peeling_155pct_capacity() {
     expected.sort_unstable();
     assert_eq!(decoded, expected);
 }
+
+#[test]
+fn test_deterministic_triple_parallel_edge_gauss_recovery() {
+    // Deterministic birthday-paradox triple parallel edge discovered on `B = 2048`:
+    // IDs `[10053, 10736, 11164]` all hash to the exact same `(h1 = 656, h2 = 1028)` pair,
+    // creating a Degree-3 residual 2-bucket component that Degree-2 peeling alone cannot resolve.
+    const B: usize = 2048;
+    const HALF: usize = B / 2;
+    const HALF_MASK: usize = HALF - 1;
+    let triple: [(u32, i64); 3] = [(10053, 1), (10736, -1), (11164, 3)];
+    let (h1_0, h2_0) = bipartite_hashes(triple[0].0, HALF_MASK, HALF);
+    for &(id, _) in &triple[1..] {
+        assert_eq!(bipartite_hashes(id, HALF_MASK, HALF), (h1_0, h2_0));
+    }
+
+    let mut table = vec![Bucket31::default(); B];
+    for &(id, delta) in &triple {
+        let p = signed_delta_powers(id, delta);
+        table[h1_0].add_powers(p);
+        table[h2_0].add_powers(p);
+    }
+
+    // Degree-2 peeling leaves the 2 residual buckets untouched.
+    assert_eq!(peel_table(&mut table, |_| true), Err(2));
+
+    // Exact full-column-rank F_{Q31} Gaussian elimination recovers all 3 deltas uniquely
+    // and peels every bucket to exact zero!
+    let cands: Vec<u32> = triple.iter().map(|&(id, _)| id).collect();
+    let mut recovered = Vec::new();
+    let solved = spectral_arc::field31::solve_residual_gauss(&mut table, &cands, &mut recovered)
+        .expect("full-rank triple parallel edge must solve uniquely");
+    assert_eq!(solved, 3);
+    assert!(table.iter().all(|b| b.is_zero()));
+    recovered.sort_unstable();
+    let mut expected = triple.to_vec();
+    expected.sort_unstable();
+    assert_eq!(recovered, expected);
+}
