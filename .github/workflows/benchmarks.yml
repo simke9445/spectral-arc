@@ -44,7 +44,7 @@ jobs:
           - label: macos-aarch64
             runner: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
@@ -134,7 +134,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload raw benchmark files as artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: bench-results-${{ matrix.label }}
           path: bench-results/${{ matrix.label }}/
@@ -147,17 +147,17 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: ${{ inputs.commit_results == true }}
 
       - name: Download Linux x86_64 results
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: bench-results-linux-x86_64
           path: bench-results/linux-x86_64
 
       - name: Download macOS aarch64 results
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: bench-results-macos-aarch64
           path: bench-results/macos-aarch64
@@ -248,7 +248,7 @@ jobs:
           cat bench-results/SIDE_BY_SIDE.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload combined side-by-side benchmark bundle
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: bench-results-side-by-side
           path: bench-results/
