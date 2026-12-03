@@ -76,7 +76,7 @@ impl<T> BiasedArc<T> {
             data,
         });
         Self {
-            ptr: unsafe { NonNull::new_unchecked(Box::into_raw(boxed)) },
+            ptr: NonNull::from(Box::leak(boxed)),
             _marker: PhantomData,
         }
     }

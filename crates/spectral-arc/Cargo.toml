@@ -8,7 +8,6 @@ description = "Zero-atomic, constant-L1-space concurrent reference-counted smart
 license = "MIT"
 readme = "README.md"
 repository = "https://github.com/simke9445/spectral-arc"
-homepage = "https://github.com/simke9445/spectral-arc"
 documentation = "https://docs.rs/spectral-arc"
 keywords = ["arc", "lock-free", "concurrency", "memory-reclamation", "simd"]
 categories = ["concurrency", "memory-management", "data-structures", "algorithms"]
@@ -17,7 +16,7 @@ exclude = ["spec/*.olean"]
 [dependencies]
 # Zero runtime dependencies
 
-[dev-dependencies]
+[target.'cfg(loom)'.dev-dependencies]
 loom = "0.7"
 
 [lints.rust]

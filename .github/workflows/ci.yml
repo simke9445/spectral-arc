@@ -39,8 +39,8 @@ jobs:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc -p spectral-arc --no-deps
 
-      - name: Verify crates.io package dry-run
-        run: cargo publish --dry-run -p spectral-arc
+      - name: Verify crates.io package tarball
+        run: cargo package -p spectral-arc
 
   msrv-x86_64:
     name: MSRV 1.85 (Linux x86_64 SSE2 + AVX2)
