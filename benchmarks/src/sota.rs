@@ -457,12 +457,9 @@ impl DomainLog {
 
         let mut to_free = Vec::new();
         for (&ptr_u64, entry) in st.objects.iter() {
-            if entry.refcount == 0 {
-                if let Some(z_ep) = entry.zero_since_epoch {
-                    if closed_epoch >= z_ep + 1 {
-                        to_free.push((ptr_u64, entry.drop_fn));
-                    }
-                }
+            if matches!(entry.zero_since_epoch, Some(z_ep) if entry.refcount == 0 && closed_epoch > z_ep)
+            {
+                to_free.push((ptr_u64, entry.drop_fn));
             }
         }
         for (ptr_u64, drop_fn) in to_free {
@@ -809,14 +806,12 @@ impl DomainHash {
             if bank.len > 0 {
                 for e in &mut bank.entries {
                     if e.0 != 0 {
-                        if e.1 != 0 {
-                            if let Some(entry) = st.objects.get_mut(&e.0) {
-                                entry.refcount += e.1;
-                                if entry.refcount > 0 {
-                                    entry.zero_since_epoch = None;
-                                } else if entry.refcount == 0 && entry.zero_since_epoch.is_none() {
-                                    entry.zero_since_epoch = Some(closed_epoch);
-                                }
+                        if let (true, Some(entry)) = (e.1 != 0, st.objects.get_mut(&e.0)) {
+                            entry.refcount += e.1;
+                            if entry.refcount > 0 {
+                                entry.zero_since_epoch = None;
+                            } else if entry.refcount == 0 && entry.zero_since_epoch.is_none() {
+                                entry.zero_since_epoch = Some(closed_epoch);
                             }
                         }
                         *e = (0, 0);
@@ -843,12 +838,9 @@ impl DomainHash {
 
         let mut to_free = Vec::new();
         for (&ptr_u64, entry) in st.objects.iter() {
-            if entry.refcount == 0 {
-                if let Some(z_ep) = entry.zero_since_epoch {
-                    if closed_epoch >= z_ep + 1 {
-                        to_free.push((ptr_u64, entry.drop_fn));
-                    }
-                }
+            if matches!(entry.zero_since_epoch, Some(z_ep) if entry.refcount == 0 && closed_epoch > z_ep)
+            {
+                to_free.push((ptr_u64, entry.drop_fn));
             }
         }
         for (ptr_u64, drop_fn) in to_free {

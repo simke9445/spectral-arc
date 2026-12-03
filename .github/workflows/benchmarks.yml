@@ -1,0 +1,266 @@
+name: Benchmarks (Linux x86_64 & macOS aarch64)
+
+on:
+  workflow_dispatch:
+    inputs:
+      threads:
+        description: "Worker threads for micro_bench & sota_bench ('12' for side-by-side 12T, or 'auto' for host parallelism)"
+        required: false
+        default: "12"
+        type: string
+      pubsub_pairs:
+        description: "Pub/Sub producer/subscriber pairs ('5' = 12 threads total, or 'auto')"
+        required: false
+        default: "5"
+        type: string
+      linux_runner:
+        description: "Linux x86_64 GitHub runner label (e.g. ubuntu-latest, ubuntu-24.04-16-cores)"
+        required: false
+        default: "ubuntu-latest"
+        type: string
+      commit_results:
+        description: "Commit saved bench-results/ files back to the branch"
+        required: false
+        default: false
+        type: boolean
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  benchmark:
+    name: Benchmark (${{ matrix.label }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: linux-x86_64
+            runner: ${{ inputs.linux_runner || 'ubuntu-latest' }}
+          - label: macos-aarch64
+            runner: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Configure thread counts & record hardware topology
+        shell: bash
+        run: |
+          OUT_DIR="bench-results/${{ matrix.label }}"
+          mkdir -p "$OUT_DIR"
+
+          THREADS_IN="${{ inputs.threads || '12' }}"
+          PAIRS_IN="${{ inputs.pubsub_pairs || '5' }}"
+
+          if [ "$THREADS_IN" != "auto" ]; then
+            echo "SPECTRAL_THREADS=$THREADS_IN" >> "$GITHUB_ENV"
+          fi
+          if [ "$PAIRS_IN" != "auto" ]; then
+            echo "SPECTRAL_PAIRS=$PAIRS_IN" >> "$GITHUB_ENV"
+          fi
+
+          {
+            echo "Platform        : ${{ matrix.label }}"
+            echo "Runner          : ${{ matrix.runner }}"
+            echo "Timestamp (UTC) : $(date -u +'%Y-%m-%dT%H:%M:%SZ')"
+            echo "Git SHA         : ${{ github.sha }}"
+            echo "Rustc           : $(rustc --version)"
+            echo "RUSTFLAGS       : -C target-cpu=native"
+            echo "SPECTRAL_THREADS: $THREADS_IN"
+            echo "SPECTRAL_PAIRS  : $PAIRS_IN"
+            echo "Kernel          : $(uname -a)"
+            echo ""
+            if command -v lscpu >/dev/null 2>&1; then
+              lscpu
+            elif command -v sysctl >/dev/null 2>&1; then
+              sysctl -n machdep.cpu.brand_string || true
+              sysctl -n hw.ncpu hw.physicalcpu hw.logicalcpu || true
+            fi
+          } | tee "$OUT_DIR/system_info.txt"
+
+      - name: Build release benchmark binaries (-C target-cpu=native)
+        env:
+          RUSTFLAGS: -C target-cpu=native
+        run: cargo build --release -p spectral-arc-benchmarks --bins
+
+      - name: Run micro_bench
+        shell: bash
+        run: |
+          ./target/release/micro_bench | tee "bench-results/${{ matrix.label }}/micro_bench.txt"
+
+      - name: Run pubsub_broker_bench
+        shell: bash
+        run: |
+          ./target/release/pubsub_broker_bench | tee "bench-results/${{ matrix.label }}/pubsub_broker_bench.txt"
+
+      - name: Run sota_bench
+        shell: bash
+        run: |
+          ./target/release/sota_bench | tee "bench-results/${{ matrix.label }}/sota_bench.txt"
+
+      - name: Write platform job summary
+        shell: bash
+        run: |
+          OUT_DIR="bench-results/${{ matrix.label }}"
+          {
+            echo "## ${{ matrix.label }} Benchmark Results"
+            echo ""
+            echo "<details><summary>System Info</summary>"
+            echo ""
+            echo '```text'
+            cat "$OUT_DIR/system_info.txt"
+            echo '```'
+            echo "</details>"
+            echo ""
+            echo "### micro_bench"
+            echo '```text'
+            cat "$OUT_DIR/micro_bench.txt"
+            echo '```'
+            echo ""
+            echo "### pubsub_broker_bench"
+            echo '```text'
+            cat "$OUT_DIR/pubsub_broker_bench.txt"
+            echo '```'
+            echo ""
+            echo "### sota_bench"
+            echo '```text'
+            cat "$OUT_DIR/sota_bench.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload raw benchmark files as artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-results-${{ matrix.label }}
+          path: bench-results/${{ matrix.label }}/
+          retention-days: 90
+
+  side-by-side:
+    name: Assemble Side-by-Side Report (x86_64 vs aarch64)
+    needs: benchmark
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        if: ${{ inputs.commit_results == true }}
+
+      - name: Download Linux x86_64 results
+        uses: actions/download-artifact@v4
+        with:
+          name: bench-results-linux-x86_64
+          path: bench-results/linux-x86_64
+
+      - name: Download macOS aarch64 results
+        uses: actions/download-artifact@v4
+        with:
+          name: bench-results-macos-aarch64
+          path: bench-results/macos-aarch64
+
+      - name: Generate SIDE_BY_SIDE.md comparison
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+
+          root = Path("bench-results")
+          lin = root / "linux-x86_64"
+          mac = root / "macos-aarch64"
+
+          def read_txt(p: Path) -> str:
+              return p.read_text(errors="replace") if p.exists() else ""
+
+          def find_line(text: str, needle: str) -> str:
+              for line in text.splitlines():
+                  if needle in line:
+                      return line.strip()
+              return "N/A"
+
+          def extract_mops(line: str) -> str:
+              m = re.search(r"([0-9]+(?:\.[0-9]+)?)\s*M(?:ops/s| routed msgs/sec| allocs/sec)", line)
+              return m.group(0) if m else line
+
+          def extract_ns(line: str) -> str:
+              m = re.search(r"([0-9]+(?:\.[0-9]+)?)\s*ns/op", line)
+              return m.group(0) if m else line
+
+          lin_micro = read_txt(lin / "micro_bench.txt")
+          mac_micro = read_txt(mac / "micro_bench.txt")
+          lin_sota = read_txt(lin / "sota_bench.txt")
+          mac_sota = read_txt(mac / "sota_bench.txt")
+          lin_pub = read_txt(lin / "pubsub_broker_bench.txt")
+          mac_pub = read_txt(mac / "pubsub_broker_bench.txt")
+
+          rows = [
+              ("1T `SpectralArc` (`sota_bench`)", extract_ns(find_line(lin_sota, "spectral-arc::SpectralArc")), extract_ns(find_line(mac_sota, "spectral-arc::SpectralArc"))),
+              ("1T `load_owned()` (`sota_bench`)", extract_ns(find_line(lin_sota, "spectral-arc::load_owned()")), extract_ns(find_line(mac_sota, "spectral-arc::load_owned()"))),
+              ("Hot Shared Read `SpectralArc`", extract_mops(find_line(lin_micro, "spectral-arc::SpectralArc")), extract_mops(find_line(mac_micro, "spectral-arc::SpectralArc"))),
+              ("Hot Shared Read `load_owned()`", extract_mops(find_line(lin_micro, "spectral-arc::load_owned()")), extract_mops(find_line(mac_micro, "spectral-arc::load_owned()"))),
+              ("Active Hot-Reload `load_owned()`", extract_mops(find_line(lin_sota, "spectral-arc Atomic::load_owned()")), extract_mops(find_line(mac_sota, "spectral-arc Atomic::load_owned()"))),
+              ("Atomic Load -> SPSC", extract_mops(find_line(lin_micro, "spectral-arc::load_owned() -> SPSC")), extract_mops(find_line(mac_micro, "spectral-arc::load_owned() -> SPSC"))),
+              ("Pool256K `spectral-arc`", find_line(lin_micro, "Pool256K") if "Pool256K" in lin_micro else "see micro_bench.txt", find_line(mac_micro, "Pool256K") if "Pool256K" in mac_micro else "see micro_bench.txt"),
+          ]
+
+          out = [
+              "# Side-by-Side Benchmark Comparison (`linux-x86_64` vs `macos-aarch64`)",
+              "",
+              f"- **Threads**: `${{ inputs.threads || '12' }}` | **Pub/Sub Pairs**: `${{ inputs.pubsub_pairs || '5' }}`",
+              f"- **Git SHA**: `${{ github.sha }}`",
+              "",
+              "## Key Metrics",
+              "",
+              "| Workload | Linux `x86_64` | macOS `aarch64` |",
+              "|---|---|---|",
+          ]
+          for name, lv, mv in rows:
+              out.append(f"| {name} | `{lv}` | `{mv}` |")
+
+          out += [
+              "",
+              "## Saved Files",
+              "- `bench-results/linux-x86_64/{system_info,micro_bench,pubsub_broker_bench,sota_bench}.txt`",
+              "- `bench-results/macos-aarch64/{system_info,micro_bench,pubsub_broker_bench,sota_bench}.txt`",
+              "",
+              "## Pub/Sub Broker Summary",
+              "### Linux `x86_64`",
+              "```text",
+              lin_pub.strip(),
+              "```",
+              "### macOS `aarch64`",
+              "```text",
+              mac_pub.strip(),
+              "```",
+          ]
+
+          md = "\n".join(out) + "\n"
+          (root / "SIDE_BY_SIDE.md").write_text(md)
+          PY
+          cat bench-results/SIDE_BY_SIDE.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload combined side-by-side benchmark bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-results-side-by-side
+          path: bench-results/
+          retention-days: 90
+
+      - name: Commit saved benchmark files (when commit_results=true)
+        if: ${{ inputs.commit_results == true }}
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f bench-results/
+          if ! git diff --cached --quiet; then
+            git commit -m "bench: update CI Linux x86_64 & macOS aarch64 benchmark results"
+            git push
+          fi

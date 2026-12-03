@@ -1,6 +1,6 @@
-//! Real-World Production Showcase: 12-Core Zero-Copy Pub/Sub Fan-Out Broker + Hot-Reload Routing Plane
+//! Real-World Production Showcase: Multi-Core Zero-Copy Pub/Sub Fan-Out Broker + Hot-Reload Routing Plane
 //!
-//! Architecture (12 cores = 5 Publishers + 5 Subscribers + 1 Config Reloader + 1 Settler):
+//! Architecture (`pairs` Publishers + `pairs` Subscribers + 1 Config Reloader + 1 Settler):
 //!   - 131,072 shared immutable 256-byte `Frame` objects (32 MB working set) + live ephemeral ingest
 //!   - Control plane hot-reloads a 512-byte `RoutingTable` every 250 us
 //!   - Every message carries BOTH an owned `RoutingTable` snapshot AND an owned zero-copy `Frame`
@@ -9,26 +9,29 @@
 //! Compares 3 complete production stacks end-to-end:
 //!   [Stack A] Standard Rust: `std::sync::Arc` + `arc-swap 1.9.5::load_full()`
 //!   [Stack B] Toughest Non-Algebraic: `L0 + Deferred-FxHash` + `AtomicL0HashArc::load_owned()`
-//!   [Stack C] Spectral Antimatter v5: `SpectralArcV5` + `AtomicSpectralArc::load_owned()` + `SettlerHandleV5`
+//!   [Stack C] `spectral-arc`: `SpectralArc` + `AtomicSpectralArc::load_owned()` + `SettlerHandle`
+//!
+//! Override publisher/subscriber pair count with `SPECTRAL_PAIRS=<N>` (defaults to
+//! `((available_parallelism - 2) / 2).max(1)` so 12 cores -> 5 pairs = 12 active threads).
 
-use antimatter_benchmarks::ring::spsc_channel;
-use antimatter_benchmarks::sota_l0_hash::{
+use arc_swap::ArcSwap;
+use spectral_arc::{
+    domain, live_objects, quiescent, quiescent_scope, spawn_settler, AtomicSpectralArc, SpectralArc,
+};
+use spectral_arc_benchmarks::bench_pubsub_pairs;
+use spectral_arc_benchmarks::ring::spsc_channel;
+use spectral_arc_benchmarks::sota_l0_hash::{
     domain_l0_hash, thread_quiescent_l0_hash, AtomicL0HashArc, L0DeferredHashArc,
 };
-use antimatter_benchmarks::spectral_v5::{
-    domain_v5, quiescent_scope, thread_quiescent_v5, AtomicSpectralArc, SpectralArcV5,
-};
-use arc_swap::ArcSwap;
 use std::hint::black_box;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Barrier};
 use std::thread;
 use std::time::{Duration, Instant};
 
-const PAIRS: usize = 5; // 5 Publishers + 5 Subscribers + 1 Control Plane + 1 Settler = 12 cores!
 const CACHE_FRAMES: usize = 131_072; // 128K distinct 256-byte frames = 32 MB working set
 const CACHE_MASK: usize = CACHE_FRAMES - 1;
-const MSGS_PER_PAIR: usize = 1_500_000; // 7.5M routed cross-core messages per stack
+const MSGS_PER_PAIR: usize = 1_500_000;
 const BATCH_LAT_STRIDE: usize = 256;
 
 #[repr(C, align(64))]
@@ -135,7 +138,7 @@ fn summarize_latencies(mut all: Vec<f64>) -> (f64, f64, f64, f64) {
 // Stack A: Standard Rust (`std::sync::Arc` + `arc-swap 1.9.5::load_full()`)
 // ============================================================================
 
-fn run_stack_std_arc() -> BrokerReport {
+fn run_stack_std_arc(pairs: usize) -> BrokerReport {
     let frame_drops = Arc::new(AtomicU64::new(0));
     let route_drops = Arc::new(AtomicU64::new(0));
     let cache: Arc<Vec<Arc<Frame>>> = Arc::new(
@@ -147,13 +150,13 @@ fn run_stack_std_arc() -> BrokerReport {
         1,
         Some(Arc::clone(&route_drops)),
     )));
-    let bar = Arc::new(Barrier::new(PAIRS * 2 + 2));
+    let bar = Arc::new(Barrier::new(pairs * 2 + 2));
     let stop = Arc::new(AtomicBool::new(false));
     let live_allocs = Arc::new(AtomicU64::new(0));
 
     let mut prod_hs = Vec::new();
     let mut sub_hs = Vec::new();
-    for pi in 0..PAIRS {
+    for pi in 0..pairs {
         let (mut tx, mut rx) = spsc_channel::<(Arc<RoutingTable>, Arc<Frame>), 64>();
         let c = Arc::clone(&cache);
         let r = Arc::clone(&routing);
@@ -233,7 +236,7 @@ fn run_stack_std_arc() -> BrokerReport {
     let (p50, p99, p999, max) = summarize_latencies(all_lats);
     BrokerReport {
         name: "Stack A: std::Arc + arc-swap 1.9.5::load_full()",
-        mmsgs_per_sec: (PAIRS * MSGS_PER_PAIR) as f64 / dt / 1e6,
+        mmsgs_per_sec: (pairs * MSGS_PER_PAIR) as f64 / dt / 1e6,
         batch_p50_us: p50,
         batch_p99_us: p99,
         batch_p999_us: p999,
@@ -252,7 +255,7 @@ fn run_stack_std_arc() -> BrokerReport {
 // Stack B: Best Non-Algebraic (`L0 + Deferred-FxHash` + `AtomicL0HashArc`)
 // ============================================================================
 
-fn run_stack_l0_hash() -> BrokerReport {
+fn run_stack_l0_hash(pairs: usize) -> BrokerReport {
     let frame_drops = Arc::new(AtomicU64::new(0));
     let route_drops = Arc::new(AtomicU64::new(0));
     let cache: Arc<Vec<L0DeferredHashArc<Frame>>> = Arc::new(
@@ -266,13 +269,13 @@ fn run_stack_l0_hash() -> BrokerReport {
     )));
     domain_l0_hash().reset_metrics();
 
-    let bar = Arc::new(Barrier::new(PAIRS * 2 + 2));
+    let bar = Arc::new(Barrier::new(pairs * 2 + 2));
     let stop = Arc::new(AtomicBool::new(false));
     let live_allocs = Arc::new(AtomicU64::new(0));
 
     let mut prod_hs = Vec::new();
     let mut sub_hs = Vec::new();
-    for pi in 0..PAIRS {
+    for pi in 0..pairs {
         let (mut tx, mut rx) = spsc_channel::<(L0DeferredHashArc<RoutingTable>, L0DeferredHashArc<Frame>), 64>();
         let c = Arc::clone(&cache);
         let r = Arc::clone(&routing);
@@ -371,7 +374,7 @@ fn run_stack_l0_hash() -> BrokerReport {
     let (p50, p99, p999, max) = summarize_latencies(all_lats);
     BrokerReport {
         name: "Stack B: L0 + Deferred-FxHash + AtomicL0Hash",
-        mmsgs_per_sec: (PAIRS * MSGS_PER_PAIR) as f64 / dt / 1e6,
+        mmsgs_per_sec: (pairs * MSGS_PER_PAIR) as f64 / dt / 1e6,
         batch_p50_us: p50,
         batch_p99_us: p99,
         batch_p999_us: p999,
@@ -387,31 +390,31 @@ fn run_stack_l0_hash() -> BrokerReport {
 }
 
 // ============================================================================
-// Stack C: Spectral Antimatter v5 (`SpectralArcV5` + `AtomicSpectralArc` + `SettlerHandleV5`)
+// Stack C: `spectral-arc` (`SpectralArc` + `AtomicSpectralArc` + `SettlerHandle`)
 // ============================================================================
 
-fn run_stack_spectral_v5() -> BrokerReport {
+fn run_stack_spectral(pairs: usize) -> BrokerReport {
     let frame_drops = Arc::new(AtomicU64::new(0));
     let route_drops = Arc::new(AtomicU64::new(0));
-    let cache: Arc<Vec<SpectralArcV5<Frame>>> = Arc::new(
+    let cache: Arc<Vec<SpectralArc<Frame>>> = Arc::new(
         (0..CACHE_FRAMES)
-            .map(|i| SpectralArcV5::new(Frame::new(i as u64, i as u64, Some(Arc::clone(&frame_drops)))))
+            .map(|i| SpectralArc::new(Frame::new(i as u64, i as u64, Some(Arc::clone(&frame_drops)))))
             .collect(),
     );
     let routing = Arc::new(AtomicSpectralArc::from_pointee(RoutingTable::new(
         1,
         Some(Arc::clone(&route_drops)),
     )));
-    domain_v5().reset_metrics();
+    domain().reset_metrics();
 
-    let bar = Arc::new(Barrier::new(PAIRS * 2 + 2));
+    let bar = Arc::new(Barrier::new(pairs * 2 + 2));
     let stop = Arc::new(AtomicBool::new(false));
     let live_allocs = Arc::new(AtomicU64::new(0));
 
     let mut prod_hs = Vec::new();
     let mut sub_hs = Vec::new();
-    for pi in 0..PAIRS {
-        let (mut tx, mut rx) = spsc_channel::<(SpectralArcV5<RoutingTable>, SpectralArcV5<Frame>), 64>();
+    for pi in 0..pairs {
+        let (mut tx, mut rx) = spsc_channel::<(SpectralArc<RoutingTable>, SpectralArc<Frame>), 64>();
         let c = Arc::clone(&cache);
         let r = Arc::clone(&routing);
         let bp = Arc::clone(&bar);
@@ -428,14 +431,14 @@ fn run_stack_spectral_v5() -> BrokerReport {
                 let rt = r.load_owned();
                 let fr = if (step & 511) == 0 {
                     local_new += 1;
-                    SpectralArcV5::new(Frame::new(idx as u64, step as u64, Some(Arc::clone(&fd))))
+                    SpectralArc::new(Frame::new(idx as u64, step as u64, Some(Arc::clone(&fd))))
                 } else {
                     c[idx].clone()
                 };
                 tx.push_spin((rt, fr));
             }
             la.fetch_add(local_new, Ordering::Relaxed);
-            thread_quiescent_v5();
+            quiescent();
         }));
 
         sub_hs.push(thread::spawn(move || {
@@ -453,7 +456,7 @@ fn run_stack_spectral_v5() -> BrokerReport {
                     batch_t0 = Instant::now();
                 }
             }
-            thread_quiescent_v5();
+            quiescent();
             black_box(acc);
             lats
         }));
@@ -468,17 +471,17 @@ fn run_stack_spectral_v5() -> BrokerReport {
         let mut ver = 2u64;
         while !sw.load(Ordering::Relaxed) {
             quiescent_scope(|| thread::sleep(Duration::from_micros(250)));
-            rw.store(SpectralArcV5::new(RoutingTable::new(ver, Some(Arc::clone(&rd)))));
+            rw.store(SpectralArc::new(RoutingTable::new(ver, Some(Arc::clone(&rd)))));
             ver += 1;
         }
-        thread_quiescent_v5();
+        quiescent();
         ver - 2
     });
 
-    // Zero-boilerplate RAII background settler!
-    let settler = spectral_arc::spawn_settler(Duration::from_millis(1));
+    // Zero-boilerplate RAII background settler
+    let settler = spawn_settler(Duration::from_millis(1));
 
-    thread_quiescent_v5();
+    quiescent();
     bar.wait();
     let t0 = Instant::now();
     for h in prod_hs { h.join().unwrap(); }
@@ -489,23 +492,23 @@ fn run_stack_spectral_v5() -> BrokerReport {
     let swaps = reloader.join().unwrap();
     drop(settler);
 
-    let m = domain_v5().metrics();
+    let m = domain().metrics();
     let (peak_b, s_avg, s_p99, s_max) = (m.peak_epoch_bytes, m.avg_settle_us, m.p99_settle_us, m.max_settle_us);
     drop(cache);
     drop(routing);
-    thread_quiescent_v5();
-    let st = domain_v5().settle_full();
+    quiescent();
+    let st = domain().settle_full();
     assert_eq!(st.residual_buckets, 0);
 
     let expected = CACHE_FRAMES as u64 + live_allocs.load(Ordering::SeqCst) + swaps + 1;
     let verified = frame_drops.load(Ordering::SeqCst) + route_drops.load(Ordering::SeqCst);
     assert_eq!(verified, expected);
-    assert_eq!(spectral_arc::live_objects(), 0);
+    assert_eq!(live_objects(), 0);
 
     let (p50, p99, p999, max) = summarize_latencies(all_lats);
     BrokerReport {
-        name: "Stack C: Spectral v5 + AtomicSpectralArc",
-        mmsgs_per_sec: (PAIRS * MSGS_PER_PAIR) as f64 / dt / 1e6,
+        name: "Stack C: spectral-arc + AtomicSpectralArc",
+        mmsgs_per_sec: (pairs * MSGS_PER_PAIR) as f64 / dt / 1e6,
         batch_p50_us: p50,
         batch_p99_us: p99,
         batch_p999_us: p999,
@@ -541,19 +544,29 @@ fn print_report(r: &BrokerReport) {
 }
 
 fn main() {
+    let pairs = bench_pubsub_pairs();
+    let total_msgs = pairs * MSGS_PER_PAIR;
+    let total_threads = pairs * 2 + 2;
     println!("==========================================================================================");
-    println!("  12-CORE ZERO-COPY PUB/SUB BROKER + HOT-RELOAD ROUTING PLANE (131K Frames, 7.5M Msgs)");
+    println!(
+        "  ZERO-COPY PUB/SUB BROKER + HOT-RELOAD ROUTING PLANE ({}/{} | {} pairs, {} threads, {:.1}M Msgs)",
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        pairs,
+        total_threads,
+        total_msgs as f64 / 1e6
+    );
     println!("==========================================================================================\n");
 
-    let a = run_stack_std_arc();
-    let b = run_stack_l0_hash();
-    let c = run_stack_spectral_v5();
+    let a = run_stack_std_arc(pairs);
+    let b = run_stack_l0_hash(pairs);
+    let c = run_stack_spectral(pairs);
 
     print_report(&a);
     print_report(&b);
     print_report(&c);
 
-    println!("=== HEAD-TO-HEAD SUMMARY (Spectral v5 vs Production Stacks) ===");
+    println!("=== HEAD-TO-HEAD SUMMARY (spectral-arc vs Production Stacks) ===");
     println!(
         "  vs Stack A (std::Arc + arc-swap::load_full) : {:5.2}x throughput | {:5.2}x lower p99 batch lat",
         c.mmsgs_per_sec / a.mmsgs_per_sec,

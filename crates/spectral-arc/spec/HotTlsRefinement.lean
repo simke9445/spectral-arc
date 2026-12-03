@@ -2,7 +2,7 @@
   # Lean 4 Bit-Exact & Forward-Simulation Refinement Proof for `spectral-arc`'s 3-Mode `HotTls` Engine
 
   Closes the gap between the abstract double-buffered epoch protocol (`spectral_epoch.qnt`)
-  and the concrete Round 1–6 sub-nanosecond implementation in `crates/spectral-arc/src/epoch.rs`:
+  and the concrete sub-nanosecond 3-mode implementation in `crates/spectral-arc/src/epoch.rs`:
 
   - **Part A (Bit-Exact `UInt64` Hot-Path Soundness)**:
     Proves bit-for-bit on `UInt64` that the packed `[flags(4) | epoch(39) | guard(1) | cnt(20)]`

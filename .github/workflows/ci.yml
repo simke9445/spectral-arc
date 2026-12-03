@@ -1,0 +1,166 @@
+name: CI & Formal Verification
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test-and-lint:
+    name: Test, Clippy, Rustdoc (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run workspace release tests
+        run: cargo test --workspace --release -- --test-threads=1
+
+      - name: Run Clippy (-D warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Build rustdoc (-D warnings)
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc -p spectral-arc --no-deps
+
+      - name: Verify crates.io package dry-run
+        run: cargo publish --dry-run -p spectral-arc
+
+  msrv-x86_64:
+    name: MSRV 1.85 (Linux x86_64 SSE2 + AVX2)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.85.1
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Baseline x86_64 (SSE2 + runtime AVX2 dispatch)
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --release -p spectral-arc -- --test-threads=1
+
+      - name: Compile-time AVX2 (x86-64-v3)
+        env:
+          RUSTFLAGS: -C target-cpu=x86-64-v3 -D warnings
+        run: cargo test --release -p spectral-arc -- --test-threads=1
+
+  loom:
+    name: Loom RC11 Weak-Memory Model
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run exhaustive Loom models + non-vacuity mutations
+        env:
+          RUSTFLAGS: --cfg loom
+        run: cargo test --release -p spectral-arc --test loom_model
+
+  miri:
+    name: Miri Tree Borrows & Strict Provenance
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: miri
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run algebraic suite under Miri Tree Borrows
+        env:
+          MIRIFLAGS: -Zmiri-strict-provenance -Zmiri-tree-borrows
+        run: cargo +nightly miri test -p spectral-arc --test algebraic
+
+      - name: Run concurrency & zero-leak audit under Miri Tree Borrows
+        env:
+          MIRIFLAGS: -Zmiri-strict-provenance -Zmiri-tree-borrows
+        run: cargo +nightly miri test -p spectral-arc --test miri_audit -- --test-threads=1
+
+  kani:
+    name: Kani Symbolic MIR Proofs (18 Harnesses)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run Kani bit-packing & F_(2^31-1) proofs
+        uses: model-checking/kani-github-action@v1
+        with:
+          args: -p spectral-arc
+
+  lean4-sync-and-trace:
+    name: Lean 4 Proofs, SyncOracle & Adversarial Trace Validator
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install Lean 4 (v4.35.0 via elan)
+        run: |
+          curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf \
+            | sh -s -- -y --default-toolchain leanprover/lean4:v4.35.0
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Kernel-check Field31Proofs, HotTlsRefinement & TraceValidator
+        run: |
+          mkdir -p /tmp/spectral-lean
+          lean -o /tmp/spectral-lean/Field31Proofs.olean crates/spectral-arc/spec/Field31Proofs.lean
+          lean -o /tmp/spectral-lean/HotTlsRefinement.olean crates/spectral-arc/spec/HotTlsRefinement.lean
+          lean crates/spectral-arc/spec/TraceValidator.lean
+
+      - name: Verify Rust <-> Lean 4 SyncOracle + 3 Mutations
+        run: |
+          SYNC_FILE=/tmp/spectral-lean/rust_lean_sync.tsv
+          SPECTRAL_SYNC_OUT="$SYNC_FILE" cargo test --release -p spectral-arc --lib export_rust_lean_sync_oracle_vectors -- --nocapture
+          LEAN_PATH=/tmp/spectral-lean lean --run crates/spectral-arc/spec/SyncOracle.lean "$SYNC_FILE"
+
+          sed 's/^CONST	M1_SHIFT	8$/CONST	M1_SHIFT	9/' "$SYNC_FILE" > /tmp/spectral-lean/mut1.tsv
+          if LEAN_PATH=/tmp/spectral-lean lean --run crates/spectral-arc/spec/SyncOracle.lean /tmp/spectral-lean/mut1.tsv; then
+            echo "ERROR: SyncOracle mutation 1 unexpectedly passed!" && exit 1
+          fi
+
+          awk -F'\t' 'BEGIN{OFS="\t"; done=0} $1=="BIT_CHECK" && !done { $9 = ($9=="0" ? "1" : "0"); done=1 } { print }' \
+            "$SYNC_FILE" > /tmp/spectral-lean/mut2.tsv
+          if LEAN_PATH=/tmp/spectral-lean lean --run crates/spectral-arc/spec/SyncOracle.lean /tmp/spectral-lean/mut2.tsv; then
+            echo "ERROR: SyncOracle mutation 2 unexpectedly passed!" && exit 1
+          fi
+
+          awk -F'\t' 'BEGIN{OFS="\t"; done=0} $1=="TRACE_STEP" && $2=="MODE0_FAST_CLONE" && !done { $13 = $13 + 1; done=1 } { print }' \
+            "$SYNC_FILE" > /tmp/spectral-lean/mut3.tsv
+          if LEAN_PATH=/tmp/spectral-lean lean --run crates/spectral-arc/spec/SyncOracle.lean /tmp/spectral-lean/mut3.tsv; then
+            echo "ERROR: SyncOracle mutation 3 unexpectedly passed!" && exit 1
+          fi
+
+      - name: Run Adversarial 10-Transition Fuzzer -> Lean 4 TraceValidator + 4 Mutations
+        run: |
+          TRACE_FILE=/tmp/spectral-lean/adversarial_trace.tsv
+          SPECTRAL_TRACE_OUT="$TRACE_FILE" cargo test --release -p spectral-arc --test adversarial_trace_fuzz -- --nocapture
+          lean --run crates/spectral-arc/spec/TraceValidator.lean "$TRACE_FILE"
+
+          printf "CREATE 1 4096\nPHYS_DROP 1\nEND\n" > /tmp/spectral-lean/mut_p1.tsv
+          ! lean --run crates/spectral-arc/spec/TraceValidator.lean /tmp/spectral-lean/mut_p1.tsv
+
+          printf "CREATE 1 4096\nRELEASE 1\nPHYS_DROP 1\nPHYS_DROP 1\nEND\n" > /tmp/spectral-lean/mut_p2.tsv
+          ! lean --run crates/spectral-arc/spec/TraceValidator.lean /tmp/spectral-lean/mut_p2.tsv
+
+          printf "CREATE 1 4096\nRELEASE 1\nSETTLE_BEGIN\nSETTLE_END 0 0 0 0 0\nSETTLE_BEGIN\nSETTLE_END 0 0 0 0 0\nSETTLE_BEGIN\nSETTLE_END 0 0 0 0 0\nEND\n" > /tmp/spectral-lean/mut_p6.tsv
+          ! lean --run crates/spectral-arc/spec/TraceValidator.lean /tmp/spectral-lean/mut_p6.tsv
+
+          printf "CREATE 1 4096\nCREATE 2 4096\nEND\n" > /tmp/spectral-lean/mut_aba.tsv
+          ! lean --run crates/spectral-arc/spec/TraceValidator.lean /tmp/spectral-lean/mut_aba.tsv

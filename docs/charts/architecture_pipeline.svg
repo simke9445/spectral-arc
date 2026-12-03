@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="492" viewBox="0 0 920 492" role="img" aria-label="spectral-arc architecture: 3-mode HotTls fast path, cross-core annihilation, and Degree-2 peeling">
+<defs>
+  <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+    <path d="M 0 1 L 10 5 L 0 9 z" fill="#8b96a5"/>
+  </marker>
+  <marker id="arrGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+    <path d="M 0 1 L 10 5 L 0 9 z" fill="#3fdd8c"/>
+  </marker>
+</defs>
+<rect x="0.5" y="0.5" width="919" height="491" rx="6" fill="#0d1017" stroke="#2a3342"/>
+<text x="28" y="38" fill="#f2f5f9" font-family="Geist, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" font-weight="600">Architecture: zero-atomic hot path and algebraic epoch reclamation</text>
+<text x="28" y="58" fill="#8b96a5" font-family="Geist, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12">Every clone(), drop(), and load_owned() executes 0 atomic RMWs and 0 fences; transient deltas cancel mod (2³¹ - 1).</text>
+<line x1="28" y1="74" x2="892" y2="74" stroke="#2a3342" stroke-width="1"/>
+<text x="28" y="96" fill="#f2f5f9" font-family="Geist, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="600">1. Per-thread 64-byte HotTls state machine</text>
+<text x="892" y="96" text-anchor="end" fill="#8b96a5" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11">Single epoch-word check on hot path</text>
+<rect x="28" y="108" width="200" height="86" rx="6" fill="#151a23" stroke="#3a4557" stroke-width="1"/>
+<text x="40" y="128" fill="#f2f5f9" font-family="Geist, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="600">Mode 0 · Front cache</text>
+<text x="40" y="145" fill="#8b96a5" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5">0.98 ns/op</text>
+<text x="40" y="166" fill="#b7c1ce" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10">cnt(20b) + bit-20 guard</text>
+<text x="40" y="182" fill="#8b96a5" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10">1 register add/sub</text>
+<rect x="250" y="108" width="200" height="86" rx="6" fill="#151a23" stroke="#3a4557" stroke-width="1"/>
+<text x="262" y="128" fill="#f2f5f9" font-family="Geist, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="600">L0 · 64-slot filter</text>
+<text x="262" y="145" fill="#8b96a5" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5">~2.1 ns/op</text>
+<text x="262" y="166" fill="#b7c1ce" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10">Direct-mapped 64 entries</text>
+<text x="262" y="182" fill="#8b96a5" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10">32 misses → Mode 1</text>
+<rect x="472" y="108" width="214" height="86" rx="6" fill="#151a23" stroke="#3fdd8c" stroke-width="1"/>
+<text x="484" y="128" fill="#f2f5f9" font-family="Geist, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="600">Mode 1 · 32 KB sketch</text>
+<text x="484" y="145" fill="#3fdd8c" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5">O(1) L1 RAM</text>
+<text x="484" y="166" fill="#b7c1ce" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10">2,048 × 16B Mersenne buckets</text>
+<text x="484" y="182" fill="#8b96a5" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10">NEON / SSE2 + 60-lane A2</text>
+<rect x="708" y="108" width="184" height="86" rx="6" fill="#151a23" stroke="#3a4557" stroke-width="1"/>
+<text x="720" y="128" fill="#f2f5f9" font-family="Geist, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="600">Mode 2 · Bit-63 spill</text>
+<text x="720" y="145" fill="#8b96a5" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5">Exact fallback</text>
+<text x="720" y="166" fill="#b7c1ce" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10">Bit 63 of GLOBAL_EPOCH</text>
+<text x="720" y="182" fill="#8b96a5" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10">Exact FastDeltaMap31</text>
+<line x1="228" y1="151" x2="248" y2="151" stroke="#8b96a5" stroke-width="1.4" marker-end="url(#arr)"/>
+<line x1="450" y1="151" x2="470" y2="151" stroke="#8b96a5" stroke-width="1.4" marker-end="url(#arr)"/>
+<line x1="686" y1="151" x2="706" y2="151" stroke="#8b96a5" stroke-width="1.4" marker-end="url(#arr)"/>
+<line x1="28" y1="212" x2="892" y2="212" stroke="#2a3342" stroke-width="1"/>
+<text x="28" y="234" fill="#f2f5f9" font-family="Geist, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="600">2. Epoch settle: lock-free Dekker switch and cross-core annihilation</text>
+<rect x="28" y="248" width="254" height="68" rx="6" fill="#151a23" stroke="#3a4557"/>
+<text x="40" y="268" fill="#f2f5f9" font-family="Geist, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="600">Core A (clone)</text>
+<text x="40" y="287" fill="#b7c1ce" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5">bucket[h(id)] += [1, id, id², id³]</text>
+<text x="40" y="304" fill="#8b96a5" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10">Bank[E &amp; 1] mod (2³¹ - 1)</text>
+<text x="301" y="288" text-anchor="middle" fill="#8b96a5" font-family="Geist, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" font-weight="600">+</text>
+<rect x="320" y="248" width="254" height="68" rx="6" fill="#151a23" stroke="#3a4557"/>
+<text x="332" y="268" fill="#f2f5f9" font-family="Geist, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="600">Core B (drop)</text>
+<text x="332" y="287" fill="#b7c1ce" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5">bucket[h(id)] -= [1, id, id², id³]</text>
+<text x="332" y="304" fill="#8b96a5" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10">Bank[E &amp; 1] mod (2³¹ - 1)</text>
+<line x1="576" y1="282" x2="604" y2="282" stroke="#3fdd8c" stroke-width="1.5" marker-end="url(#arrGreen)"/>
+<rect x="608" y="248" width="284" height="68" rx="6" fill="#151a23" stroke="#3fdd8c"/>
+<text x="620" y="268" fill="#f2f5f9" font-family="Geist, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="600">SIMD merge &amp; zero (AVX2 / NEON)</text>
+<text x="620" y="287" fill="#3fdd8c" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600">Σ = [0, 0, 0, 0] → annihilated</text>
+<text x="620" y="304" fill="#8b96a5" font-family="Geist, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5">Transient pairs cancel before decoding</text>
+<line x1="28" y1="334" x2="892" y2="334" stroke="#2a3342" stroke-width="1"/>
+<text x="28" y="356" fill="#f2f5f9" font-family="Geist, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="600">3. Degree-2 Berlekamp–Massey peeling, quarantine, and reclamation</text>
+<rect x="28" y="370" width="286" height="74" rx="6" fill="#151a23" stroke="#3a4557"/>
+<text x="40" y="390" fill="#f2f5f9" font-family="Geist, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="600">Degree-1 &amp; Degree-2 Hankel peel</text>
+<text x="40" y="410" fill="#b7c1ce" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10">H₂ = S₀·S₂ - S₁² ≠ 0 (even S₀ = 0)</text>
+<text x="40" y="428" fill="#8b96a5" font-family="Geist, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5">√D = D^(2²⁹) mod Q31 · ~3,430 cap</text>
+<rect x="336" y="370" width="186" height="74" rx="6" fill="#151a23" stroke="#3a4557"/>
+<text x="348" y="390" fill="#f2f5f9" font-family="Geist, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="600">Cold exact Gauss</text>
+<text x="348" y="410" fill="#b7c1ce" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10">Rare sub-threshold 3-cores</text>
+<text x="348" y="428" fill="#8b96a5" font-family="Geist, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5">Full-rank mod Q31 solve</text>
+<rect x="544" y="370" width="178" height="74" rx="6" fill="#151a23" stroke="#3a4557"/>
+<text x="556" y="390" fill="#f2f5f9" font-family="Geist, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="600">1-epoch quarantine</text>
+<text x="556" y="410" fill="#b7c1ce" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10">Hold 1 epoch before free</text>
+<text x="556" y="428" fill="#8b96a5" font-family="Geist, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5">Prevents cross-epoch UAF</text>
+<rect x="744" y="370" width="148" height="74" rx="6" fill="#151a23" stroke="#3fdd8c"/>
+<text x="756" y="390" fill="#f2f5f9" font-family="Geist, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="600">Safe drop &amp; slab</text>
+<text x="756" y="410" fill="#3fdd8c" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10">Exact refcount == 0</text>
+<text x="756" y="428" fill="#8b96a5" font-family="Geist, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5">0 leaks · 0 UAF</text>
+<line x1="314" y1="407" x2="334" y2="407" stroke="#8b96a5" stroke-width="1.4" marker-end="url(#arr)"/>
+<line x1="522" y1="407" x2="542" y2="407" stroke="#8b96a5" stroke-width="1.4" marker-end="url(#arr)"/>
+<line x1="722" y1="407" x2="742" y2="407" stroke="#8b96a5" stroke-width="1.4" marker-end="url(#arr)"/>
+<line x1="28" y1="460" x2="892" y2="460" stroke="#2a3342" stroke-width="1"/>
+<text x="28" y="479" fill="#8b96a5" font-family="Geist, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11">Verified across 10 layers: Lean 4 (Field31, unbounded protocol, HotTls refinement, SyncOracle, TraceValidator), Kani (18 MIR proofs), Loom, Miri.</text>
+</svg>

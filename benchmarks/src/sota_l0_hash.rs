@@ -1,12 +1,13 @@
 //! Toughest possible non-algebraic competitor: `L0 + Deferred-FxHash`.
-//! Uses the EXACT SAME infrastructure as `SpectralArcV4`:
+//! Uses the same low-level infrastructure as `spectral-arc`:
 //!   - Same `const`-initialized TLS raw pointer
 //!   - Same 64-entry direct-mapped L0 filter + 32-miss streaming bypass
 //!   - Same lock-free double-buffered Dekker epochs & 1-epoch quarantine
 //!   - Same 64-shard cold object registry & O(quarantined) reclaimer
 //!   - Same pure settle-work timer (`t_work`)
+//!
 //! The ONLY difference is the L1 layer: per-thread open-addressed SplitMix64 hash map
-//! instead of Spectral v4's fixed 64 KB L1 F_{2^61-1} NEON Berlekamp-Massey sketch.
+//! instead of `spectral-arc`'s fixed 32 KB L1 F_{2^31-1} SIMD Berlekamp-Massey sketch.
 
 use std::cell::{Cell, UnsafeCell};
 use std::collections::HashMap;
@@ -588,16 +589,18 @@ impl DomainL0Hash {
             });
         }
 
-        let mut to_free: Vec<(u64, unsafe fn(*mut u8))> = Vec::new();
+        type FreeItem = (u64, unsafe fn(*mut u8));
+        let mut to_free: Vec<FreeItem> = Vec::new();
         let mut still_waiting: Vec<(u64, u64)> = Vec::new();
         for (key, z_ep) in st.quarantine.drain(..) {
-            if closed_epoch >= z_ep + 1 {
+            if closed_epoch > z_ep {
                 let mut map = self.shards[shard_index(key)].objects.lock().unwrap();
-                if let Some(entry) = map.get(&key) {
-                    if entry.refcount == 0 && entry.zero_since_epoch == Some(z_ep) {
-                        let removed = map.remove(&key).unwrap();
-                        to_free.push((key, removed.drop_fn));
-                    }
+                let should_remove = map
+                    .get(&key)
+                    .is_some_and(|e| e.refcount == 0 && e.zero_since_epoch == Some(z_ep));
+                if should_remove {
+                    let removed = map.remove(&key).unwrap();
+                    to_free.push((key, removed.drop_fn));
                 }
             } else {
                 still_waiting.push((key, z_ep));

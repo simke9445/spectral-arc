@@ -3,14 +3,19 @@ name = "spectral-arc"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
+authors = ["spectral-arc contributors"]
 description = "Zero-atomic, constant-L1-space concurrent reference-counted smart pointers via F_{2^31-1} Degree-2 Berlekamp-Massey peeling and wait-free owned atomic loads"
-license = "MIT OR Apache-2.0"
+license = "MIT"
 readme = "README.md"
+repository = "https://github.com/simke9445/spectral-arc"
+homepage = "https://github.com/simke9445/spectral-arc"
+documentation = "https://docs.rs/spectral-arc"
 keywords = ["arc", "lock-free", "concurrency", "memory-reclamation", "simd"]
 categories = ["concurrency", "memory-management", "data-structures", "algorithms"]
+exclude = ["spec/*.olean"]
 
 [dependencies]
-# Zero runtime dependencies!
+# Zero runtime dependencies
 
 [dev-dependencies]
 loom = "0.7"

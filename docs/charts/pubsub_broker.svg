@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="344" viewBox="0 0 920 344" role="img" aria-label="12-core zero-copy Pub/Sub broker comparison across three stacks">
+<rect x="0.5" y="0.5" width="919" height="343" rx="6" fill="#0d1017" stroke="#2a3342"/>
+<text x="28" y="38" fill="#f2f5f9" font-family="Geist, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" font-weight="600">12-core zero-copy Pub/Sub broker with hot-reloaded routing plane</text>
+<text x="28" y="58" fill="#8b96a5" font-family="Geist, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12">5 publishers + 5 subscribers + 1 config reloader (250 µs swaps) + 1 settler · 131,072 frames (32 MB) · 7.5M messages (M3 Pro)</text>
+<line x1="28" y1="74" x2="892" y2="74" stroke="#2a3342" stroke-width="1"/>
+<text x="28.0" y="102" fill="#f2f5f9" font-family="Geist, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="600">Routed throughput</text>
+<text x="28.0" y="119" fill="#8b96a5" font-family="Geist, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11">Higher is better (M msgs/sec)</text>
+<text x="28.0" y="144" fill="#f2f5f9" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600">spectral-arc</text>
+<text x="300.0" y="144" text-anchor="end" fill="#3fdd8c" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600">83.64 M/s</text>
+<rect x="28.0" y="150" width="272.0" height="10" rx="2" fill="#1d2430"/>
+<rect x="28.0" y="150" width="264.5" height="10" rx="2" fill="#3fdd8c"/>
+<text x="28.0" y="185" fill="#b7c1ce" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400">L0 + FxHash</text>
+<text x="300.0" y="185" text-anchor="end" fill="#b7c1ce" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400">38.50 M/s</text>
+<rect x="28.0" y="191" width="272.0" height="10" rx="2" fill="#1d2430"/>
+<rect x="28.0" y="191" width="121.8" height="10" rx="2" fill="#4d5a70"/>
+<text x="28.0" y="226" fill="#b7c1ce" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400">Arc + arc-swap</text>
+<text x="300.0" y="226" text-anchor="end" fill="#b7c1ce" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400">8.13 M/s</text>
+<rect x="28.0" y="232" width="272.0" height="10" rx="2" fill="#1d2430"/>
+<rect x="28.0" y="232" width="25.7" height="10" rx="2" fill="#303a4b"/>
+<text x="28.0" y="280" fill="#3fdd8c" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" font-weight="500">10.3× vs Arc · 2.17× vs L0+FxHash</text>
+<line x1="312.0" y1="88" x2="312.0" y2="288" stroke="#2a3342" stroke-width="1"/>
+<text x="324.0" y="102" fill="#f2f5f9" font-family="Geist, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="600">Peak reclamation RAM</text>
+<text x="324.0" y="119" fill="#8b96a5" font-family="Geist, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11">Lower is better (log scale)</text>
+<text x="324.0" y="144" fill="#f2f5f9" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600">spectral-arc</text>
+<text x="596.0" y="144" text-anchor="end" fill="#3fdd8c" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600">352.4 KB</text>
+<rect x="324.0" y="150" width="272.0" height="10" rx="2" fill="#1d2430"/>
+<rect x="324.0" y="150" width="55.1" height="10" rx="2" fill="#3fdd8c"/>
+<text x="324.0" y="185" fill="#b7c1ce" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400">L0 + FxHash</text>
+<text x="596.0" y="185" text-anchor="end" fill="#b7c1ce" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400">41.0 MB</text>
+<rect x="324.0" y="191" width="272.0" height="10" rx="2" fill="#1d2430"/>
+<rect x="324.0" y="191" width="263.3" height="10" rx="2" fill="#4d5a70"/>
+<text x="324.0" y="226" fill="#b7c1ce" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400">Arc + arc-swap</text>
+<text x="596.0" y="226" text-anchor="end" fill="#b7c1ce" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400">Eager (0 KB)</text>
+<rect x="324.0" y="232" width="272.0" height="10" rx="2" fill="#1d2430"/>
+<text x="324.0" y="280" fill="#3fdd8c" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" font-weight="500">116.3× less RAM than L0+FxHash</text>
+<line x1="608.0" y1="88" x2="608.0" y2="288" stroke="#2a3342" stroke-width="1"/>
+<text x="620.0" y="102" fill="#f2f5f9" font-family="Geist, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="600">Max epoch settle pause</text>
+<text x="620.0" y="119" fill="#8b96a5" font-family="Geist, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11">Lower is better (log scale)</text>
+<text x="620.0" y="144" fill="#f2f5f9" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600">spectral-arc</text>
+<text x="892.0" y="144" text-anchor="end" fill="#3fdd8c" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600">0.90 ms</text>
+<rect x="620.0" y="150" width="272.0" height="10" rx="2" fill="#1d2430"/>
+<rect x="620.0" y="150" width="78.6" height="10" rx="2" fill="#3fdd8c"/>
+<text x="620.0" y="185" fill="#b7c1ce" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400">L0 + FxHash</text>
+<text x="892.0" y="185" text-anchor="end" fill="#b7c1ce" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400">171.0 ms</text>
+<rect x="620.0" y="191" width="272.0" height="10" rx="2" fill="#1d2430"/>
+<rect x="620.0" y="191" width="266.4" height="10" rx="2" fill="#4d5a70"/>
+<text x="620.0" y="226" fill="#b7c1ce" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400">Arc + arc-swap</text>
+<text x="892.0" y="226" text-anchor="end" fill="#b7c1ce" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400">Eager (N/A)</text>
+<rect x="620.0" y="232" width="272.0" height="10" rx="2" fill="#1d2430"/>
+<text x="620.0" y="280" fill="#3fdd8c" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" font-weight="500">189× lower max · 243 µs avg</text>
+<line x1="28" y1="298" x2="892" y2="298" stroke="#2a3342" stroke-width="1"/>
+<text x="28" y="317" fill="#b7c1ce" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11">Verified: 146,348 / 146,348 exact drops · 0 leaks · 0 UAF · 0 Mode-2 overflows</text>
+<text x="28" y="333" fill="#8b96a5" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5">RUSTFLAGS="-C target-cpu=native" cargo run --release -p spectral-arc-benchmarks --bin pubsub_broker_bench</text>
+</svg>

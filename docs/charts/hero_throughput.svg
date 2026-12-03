@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="608" viewBox="0 0 920 608" role="img" aria-label="spectral-arc multi-core throughput and single-thread latency benchmarks">
+<rect x="0.5" y="0.5" width="919" height="607" rx="6" fill="#0d1017" stroke="#2a3342"/>
+<text x="28" y="38" fill="#f2f5f9" font-family="Geist, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" font-weight="600">Throughput and single-thread latency vs Rust concurrent reclamation</text>
+<text x="28" y="58" fill="#8b96a5" font-family="Geist, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12">Apple M3 Pro (12 cores, aarch64 NEON, opt-level=3, lto=fat, -C target-cpu=native)</text>
+<rect x="28" y="71" width="10" height="10" rx="2" fill="#3fdd8c"/>
+<text x="43" y="80" fill="#b7c1ce" font-family="Geist, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5">spectral-arc (owned)</text>
+<rect x="182" y="71" width="10" height="10" rx="2" fill="#4d5a70"/>
+<text x="197" y="80" fill="#b7c1ce" font-family="Geist, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5">Owned smart pointers</text>
+<rect x="344" y="71" width="10" height="10" rx="2" fill="#303a4b"/>
+<text x="359" y="80" fill="#b7c1ce" font-family="Geist, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5">Scoped read guards* (non-Send)</text>
+<line x1="28" y1="94" x2="892" y2="94" stroke="#2a3342" stroke-width="1"/>
+<text x="28" y="116" fill="#f2f5f9" font-family="Geist, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="600">Multi-core throughput (Mops/s, log10 scale, higher is better)</text>
+<line x1="260.0" y1="128" x2="260.0" y2="414" stroke="#2a3342" stroke-width="1" stroke-dasharray="2,3"/>
+<text x="260.0" y="429" text-anchor="middle" fill="#8b96a5" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5">1</text>
+<line x1="368.8" y1="128" x2="368.8" y2="414" stroke="#2a3342" stroke-width="1" stroke-dasharray="2,3"/>
+<text x="368.8" y="429" text-anchor="middle" fill="#8b96a5" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5">10</text>
+<line x1="477.5" y1="128" x2="477.5" y2="414" stroke="#2a3342" stroke-width="1" stroke-dasharray="2,3"/>
+<text x="477.5" y="429" text-anchor="middle" fill="#8b96a5" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5">100</text>
+<line x1="586.2" y1="128" x2="586.2" y2="414" stroke="#2a3342" stroke-width="1" stroke-dasharray="2,3"/>
+<text x="586.2" y="429" text-anchor="middle" fill="#8b96a5" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5">1,000</text>
+<line x1="695.0" y1="128" x2="695.0" y2="414" stroke="#2a3342" stroke-width="1" stroke-dasharray="2,3"/>
+<text x="695.0" y="429" text-anchor="middle" fill="#8b96a5" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5">10,000</text>
+<text x="28" y="142" fill="#b7c1ce" font-family="Geist, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="500">Hot-12T shared read (12 threads, 1 object)</text>
+<text x="248" y="161.5" text-anchor="end" fill="#f2f5f9" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600">spectral-arc::SpectralArc</text>
+<rect x="260" y="152" width="409.6" height="12" rx="2" fill="#3fdd8c"/>
+<text x="677.6" y="161.5" fill="#f2f5f9" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600">5,836 Mops/s</text>
+<text x="892" y="161.5" text-anchor="end" fill="#3fdd8c" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" font-weight="600">433× vs Arc</text>
+<text x="248" y="181.5" text-anchor="end" fill="#f2f5f9" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600">spectral-arc::load_owned()</text>
+<rect x="260" y="172" width="406.5" height="12" rx="2" fill="#3fdd8c"/>
+<text x="674.5" y="181.5" fill="#f2f5f9" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600">5,471 Mops/s</text>
+<text x="892" y="181.5" text-anchor="end" fill="#3fdd8c" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" font-weight="600">637× vs load_full</text>
+<text x="248" y="201.5" text-anchor="end" fill="#b7c1ce" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400">sdd::Guard* / seize*</text>
+<rect x="260" y="192" width="359.0" height="12" rx="2" fill="#303a4b"/>
+<text x="627.0" y="201.5" fill="#b7c1ce" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400">2,001 / 1,840</text>
+<text x="892" y="201.5" text-anchor="end" fill="#8b96a5" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" font-weight="400">scoped*</text>
+<text x="248" y="221.5" text-anchor="end" fill="#b7c1ce" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400">arc-swap::load()*</text>
+<rect x="260" y="212" width="352.5" height="12" rx="2" fill="#303a4b"/>
+<text x="620.5" y="221.5" fill="#b7c1ce" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400">1,742 Mops/s</text>
+<text x="892" y="221.5" text-anchor="end" fill="#8b96a5" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" font-weight="400">scoped*</text>
+<text x="248" y="241.5" text-anchor="end" fill="#b7c1ce" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400">std::sync::Arc</text>
+<rect x="260" y="232" width="122.9" height="12" rx="2" fill="#4d5a70"/>
+<text x="390.9" y="241.5" fill="#b7c1ce" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400">13.5 Mops/s</text>
+<text x="892" y="241.5" text-anchor="end" fill="#8b96a5" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" font-weight="400">1.0×</text>
+<text x="248" y="261.5" text-anchor="end" fill="#b7c1ce" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400">arc-swap::load_full()</text>
+<rect x="260" y="252" width="101.6" height="12" rx="2" fill="#4d5a70"/>
+<text x="369.6" y="261.5" fill="#b7c1ce" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400">8.6 Mops/s</text>
+<text x="892" y="261.5" text-anchor="end" fill="#8b96a5" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" font-weight="400">0.64×</text>
+<text x="28" y="281" fill="#b7c1ce" font-family="Geist, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="500">Active hot-reload (11 readers + 1 writer, 100 µs swaps)</text>
+<text x="248" y="300.5" text-anchor="end" fill="#f2f5f9" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600">spectral-arc::load_owned()</text>
+<rect x="260" y="291" width="406.5" height="12" rx="2" fill="#3fdd8c"/>
+<text x="674.5" y="300.5" fill="#f2f5f9" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600">5,471 Mops/s</text>
+<text x="892" y="300.5" text-anchor="end" fill="#3fdd8c" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" font-weight="600">584× vs load_full</text>
+<text x="248" y="320.5" text-anchor="end" fill="#b7c1ce" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400">seize* / arc-swap::load()*</text>
+<rect x="260" y="311" width="372.2" height="12" rx="2" fill="#303a4b"/>
+<text x="640.2" y="320.5" fill="#b7c1ce" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400">2,643 / 1,601</text>
+<text x="892" y="320.5" text-anchor="end" fill="#8b96a5" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" font-weight="400">scoped*</text>
+<text x="248" y="340.5" text-anchor="end" fill="#b7c1ce" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400">arc-swap::load_full()</text>
+<rect x="260" y="331" width="105.8" height="12" rx="2" fill="#4d5a70"/>
+<text x="373.8" y="340.5" fill="#b7c1ce" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400">9.4 Mops/s</text>
+<text x="892" y="340.5" text-anchor="end" fill="#8b96a5" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" font-weight="400">1.0×</text>
+<text x="28" y="360" fill="#b7c1ce" font-family="Geist, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="500">Cross-core owned transfer (Xfer-6×6 SPSC, scoped guards N/A)</text>
+<text x="248" y="379.5" text-anchor="end" fill="#f2f5f9" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600">spectral-arc::SpectralArc</text>
+<rect x="260" y="370" width="266.4" height="12" rx="2" fill="#3fdd8c"/>
+<text x="534.4" y="379.5" fill="#f2f5f9" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600">281.5 Mops/s</text>
+<text x="892" y="379.5" text-anchor="end" fill="#3fdd8c" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" font-weight="600">28.6× vs Arc</text>
+<text x="248" y="399.5" text-anchor="end" fill="#b7c1ce" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400">std::sync::Arc / load_full()</text>
+<rect x="260" y="390" width="108.0" height="12" rx="2" fill="#4d5a70"/>
+<text x="376.0" y="399.5" fill="#b7c1ce" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400">9.85 / 9.55</text>
+<text x="892" y="399.5" text-anchor="end" fill="#8b96a5" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" font-weight="400">1.0×</text>
+<line x1="28" y1="444" x2="892" y2="444" stroke="#2a3342" stroke-width="1"/>
+<text x="28" y="467" fill="#f2f5f9" font-family="Geist, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="600">Single-thread uncontended latency (ns/op, lower is better)</text>
+<text x="892" y="467" text-anchor="end" fill="#3fdd8c" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="500">4.0× vs std::Arc · 4.8× vs load_full()</text>
+<text x="214" y="493.5" text-anchor="end" fill="#f2f5f9" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600">spectral-arc::SpectralArc</text>
+<rect x="224" y="484" width="32.4" height="12" rx="2" fill="#3fdd8c"/>
+<text x="264.4" y="493.5" fill="#3fdd8c" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600">0.98 ns</text>
+<text x="214" y="515.5" text-anchor="end" fill="#f2f5f9" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600">spectral-arc::load_owned()</text>
+<rect x="224" y="506" width="32.7" height="12" rx="2" fill="#3fdd8c"/>
+<text x="264.7" y="515.5" fill="#3fdd8c" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600">0.99 ns</text>
+<text x="214" y="537.5" text-anchor="end" fill="#b7c1ce" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400">haphazard* (hazard ptr)</text>
+<rect x="224" y="528" width="35.7" height="12" rx="2" fill="#303a4b"/>
+<text x="267.7" y="537.5" fill="#b7c1ce" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400">1.08 ns</text>
+<text x="214" y="559.5" text-anchor="end" fill="#b7c1ce" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400">crossbeam-epoch* (pin)</text>
+<rect x="224" y="550" width="72.1" height="12" rx="2" fill="#303a4b"/>
+<text x="304.1" y="559.5" fill="#b7c1ce" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400">2.18 ns</text>
+<text x="656" y="493.5" text-anchor="end" fill="#b7c1ce" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400">seize* (Hyaline)</text>
+<rect x="666" y="484" width="75.1" height="12" rx="2" fill="#303a4b"/>
+<text x="749.1" y="493.5" fill="#b7c1ce" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400">2.27 ns</text>
+<text x="656" y="515.5" text-anchor="end" fill="#b7c1ce" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400">Deferred-FxHash</text>
+<rect x="666" y="506" width="96.3" height="12" rx="2" fill="#4d5a70"/>
+<text x="770.3" y="515.5" fill="#b7c1ce" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400">2.91 ns</text>
+<text x="656" y="537.5" text-anchor="end" fill="#b7c1ce" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400">std::sync::Arc</text>
+<rect x="666" y="528" width="129.7" height="12" rx="2" fill="#4d5a70"/>
+<text x="803.7" y="537.5" fill="#b7c1ce" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400">3.92 ns</text>
+<text x="656" y="559.5" text-anchor="end" fill="#b7c1ce" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400">arc-swap::load_full()</text>
+<rect x="666" y="550" width="158.8" height="12" rx="2" fill="#4d5a70"/>
+<text x="832.8" y="559.5" fill="#b7c1ce" font-family="'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400">4.80 ns</text>
+<line x1="28" y1="576" x2="892" y2="576" stroke="#2a3342" stroke-width="1"/>
+<text x="28" y="595" fill="#8b96a5" font-family="Geist, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11">* Scoped read guards cannot send owned handles across threads, channels, or .await points. Source: sota_bench &amp; micro_bench.</text>
+</svg>
