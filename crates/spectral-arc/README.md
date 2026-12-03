@@ -29,6 +29,10 @@ Do not replace `std::sync::Arc` with this crate by default. If your service is I
 
 ## Usage
 
+```bash
+cargo add spectral-arc
+```
+
 ```rust
 use spectral_arc::{AtomicSpectralArc, SpectralArc, quiescent, settle_full, spawn_settler};
 use std::sync::Arc;

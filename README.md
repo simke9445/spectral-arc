@@ -29,9 +29,8 @@ Do not replace `std::sync::Arc` with this crate by default. If your service is I
 
 ## Usage
 
-```toml
-[dependencies]
-spectral-arc = "0.1"
+```bash
+cargo add spectral-arc
 ```
 
 ```rust
