@@ -11,7 +11,7 @@ use std::ops::Deref;
 use std::ptr::NonNull;
 use std::sync::atomic::Ordering;
 
-/// Heap allocation header holding precomputed $\mathbb{F}_{2^{31}-1}$ Newton power sums
+/// Heap allocation header holding precomputed GF(2³¹ − 1) Newton power sums
 /// and pre-shifted bipartite bucket byte offsets directly ahead of `T`.
 ///
 /// Precomputing `meta` once in [`SpectralArc::new`] removes all hashing, modular squaring/cubing,

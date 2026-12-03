@@ -28,6 +28,9 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
 
+      - name: Run workspace debug tests (alignment & overflow assertions)
+        run: cargo test --workspace -- --test-threads=1
+
       - name: Run workspace release tests
         run: cargo test --workspace --release -- --test-threads=1
 

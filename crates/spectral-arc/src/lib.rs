@@ -1,7 +1,7 @@
 //! # `spectral-arc`
 //!
 //! Zero-atomic, constant-L1-space concurrent reference-counted smart pointers powered by
-//! **Mersenne $\mathbb{F}_{2^{31}-1}$ Bipartite 2-Hash Degree-2 Berlekamp–Massey Peeling**
+//! **Mersenne GF(2³¹ − 1) Bipartite 2-Hash Degree-2 Berlekamp–Massey Peeling**
 //! and wait-free owned atomic loads.
 //!
 //! ## Core Primitives

@@ -1,7 +1,7 @@
 //! Lock-free double-buffered RC11 Dekker epoch engine with inline `const`-TLS hot paths:
 //! - Mode 0: Inline 1-entry split-counter front cache (`last_clones` / `last_drops`, breaking
 //!   store-to-load forwarding chains between `clone()` and `drop()`) backed by a 64-entry L0 filter
-//! - Mode 1: Pure L1 16-byte single-register SIMD $\mathbb{F}_{2^{31}-1}$ sketch with precomputed
+//! - Mode 1: Pure L1 16-byte single-register SIMD GF(2³¹ − 1) sketch with precomputed
 //!   `BoxMeta` (zero hashing, zero squaring/cubing, zero GPR→SIMD moves on the hot path)
 //! - Mode 2: Bit-63 net-balance overflow guard into exact compact open-addressed delta maps
 
@@ -395,7 +395,7 @@ fn alloc_zeroed_buckets() -> Box<[Bucket31; BUCKET_COUNT]> {
     unsafe { Box::from_raw(raw.cast::<[Bucket31; BUCKET_COUNT]>()) }
 }
 
-/// Precomputed per-object $\mathbb{F}_{2^{31}-1}$ Newton power sums and pre-shifted bipartite
+/// Precomputed per-object GF(2³¹ − 1) Newton power sums and pre-shifted bipartite
 /// bucket byte offsets.
 ///
 /// Stored inline at offset 0 of `ArcBox<T>` (`#[repr(C)]`).
@@ -806,7 +806,12 @@ pub fn domain() -> &'static Domain {
 /// `last_ptr` (offset 32) are deliberately non-adjacent so ARM64 emits exact-width 8-byte `ldr`/`str`
 /// pairs (4-cycle fast store-to-load forwarding) instead of 16-byte `ldp` overlapping an 8-byte `str`
 /// (which triggers a ~4-cycle partial-forwarding stall on Apple Silicon).
-#[repr(C, align(64))]
+// NOTE: macOS Mach-O TLS (`dyld` TLV) only guarantees 16-byte alignment for `thread_local!`
+// statics (`rust-lang/rust#110602`), so over-aligning `HotTls` to 64 bytes on Apple targets causes
+// a misaligned pointer dereference panic under debug assertions. ELF `PT_TLS` on Linux honors
+// 64-byte alignment natively.
+#[repr(C)]
+#[cfg_attr(target_os = "linux", repr(align(64)))]
 struct HotTls {
     clone_word: u64,
     last_id: u32,
@@ -1832,7 +1837,7 @@ pub fn spawn_settler(interval: Duration) -> SettlerHandle {
 /// Statistics returned by a single call to [`settle_epoch`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SettleStats {
-    /// Number of surviving `(id, delta)` pairs decoded algebraically from the $\mathbb{F}_{2^{31}-1}$ sketch.
+    /// Number of surviving `(id, delta)` pairs decoded algebraically from the GF(2³¹ − 1) sketch.
     pub decoded_survivors: usize,
     /// Number of delta entries drained from Mode 2 overflow maps (`0` during steady-state streaming).
     pub spill_entries: usize,
@@ -1860,7 +1865,7 @@ pub struct SettleMetrics {
 }
 
 /// Advances the global epoch by 1, waits for active threads to flip banks, merges and
-/// decodes the closed epoch via $\mathbb{F}_{2^{31}-1}$ Degree-2 Berlekamp–Massey peeling,
+/// decodes the closed epoch via GF(2³¹ − 1) Degree-2 Berlekamp–Massey peeling,
 /// and reclaims objects past 1-epoch quarantine.
 pub fn settle_epoch() -> SettleStats {
     domain().settle_epoch()

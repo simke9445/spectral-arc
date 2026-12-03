@@ -1,11 +1,11 @@
-//! Mersenne prime field $\mathbb{F}_{2^{31}-1}$ arithmetic, 16-byte single-register SIMD
+//! Mersenne prime field GF(2³¹ − 1) arithmetic, 16-byte single-register SIMD
 //! buckets (ARM64 NEON / x86_64 SSE2 / portable scalar), closed-form 29-squaring square roots,
 //! and Bipartite 2-Hash Degree-2 Berlekamp–Massey Hankel peeling.
 
-/// The 8th Mersenne prime: $q = 2^{31} - 1 = 2{,}147{,}483{,}647 \equiv 3 \pmod 4$.
+/// The 8th Mersenne prime: `q = 2³¹ − 1 = 2,147,483,647 ≡ 3 (mod 4)`.
 pub const Q31: u32 = (1u32 << 31) - 1;
 
-/// Multiplicative inverse of $2$ modulo $2^{31}-1$: $2^{-1} \equiv 2^{30} \pmod{Q_{31}}$.
+/// Multiplicative inverse of `2` modulo `2³¹ − 1`: `2⁻¹ ≡ 2³⁰ (mod Q31)`.
 pub const INV2: u32 = 1u32 << 30;
 
 /// Exact reduction to canonical representative in `[0, Q31 - 1]`.
@@ -15,7 +15,7 @@ pub const fn reduce_exact(x: u32) -> u32 {
     if r >= Q31 { r - Q31 } else { r }
 }
 
-/// Canonical addition in $\mathbb{F}_{2^{31}-1}$.
+/// Canonical addition in GF(2³¹ − 1).
 #[inline(always)]
 pub const fn add_mod(a: u32, b: u32) -> u32 {
     let s = a + b;
@@ -23,13 +23,13 @@ pub const fn add_mod(a: u32, b: u32) -> u32 {
     if r >= Q31 { r - Q31 } else { r }
 }
 
-/// Canonical subtraction in $\mathbb{F}_{2^{31}-1}$.
+/// Canonical subtraction in GF(2³¹ − 1).
 #[inline(always)]
 pub const fn sub_mod(a: u32, b: u32) -> u32 {
     if a >= b { a - b } else { Q31 - (b - a) }
 }
 
-/// Canonical multiplication in $\mathbb{F}_{2^{31}-1}$ using native 64-bit `MUL`.
+/// Canonical multiplication in GF(2³¹ − 1) using native 64-bit `MUL`.
 #[inline(always)]
 pub const fn mul_mod(a: u32, b: u32) -> u32 {
     let prod = (a as u64) * (b as u64);
@@ -40,7 +40,7 @@ pub const fn mul_mod(a: u32, b: u32) -> u32 {
     if r >= Q31 { r - Q31 } else { r }
 }
 
-/// Branchless hot-path multiplication in $\mathbb{F}_{2^{31}-1}$.
+/// Branchless hot-path multiplication in GF(2³¹ − 1).
 ///
 /// For all `a <= Q31` and `b <= Q31`, `a * b <= (2^31 - 1)^2`, so `hi <= 2^31 - 2`
 /// and `lo + hi <= 2^32 - 3`. Therefore `(s & Q31) + (s >> 31)` is mathematically
@@ -64,7 +64,7 @@ pub const fn add_lazy(acc: u32, v: u32) -> u32 {
     (s & Q31) + (s >> 31)
 }
 
-/// Binary exponentiation in $\mathbb{F}_{2^{31}-1}$.
+/// Binary exponentiation in GF(2³¹ − 1).
 pub const fn pow_mod(mut base: u32, mut exp: u32) -> u32 {
     let mut res = 1u32;
     base = reduce_exact(base);
@@ -78,17 +78,17 @@ pub const fn pow_mod(mut base: u32, mut exp: u32) -> u32 {
     res
 }
 
-/// Multiplicative inverse $a^{-1} = a^{Q_{31} - 2} \pmod{Q_{31}}$ via Fermat's Little Theorem.
+/// Multiplicative inverse `a⁻¹ = a^(Q31 − 2) (mod Q31)` via Fermat's Little Theorem.
 #[inline]
 pub const fn inv_mod(a: u32) -> u32 {
     debug_assert!(a != 0 && a < Q31);
     pow_mod(a, Q31 - 2)
 }
 
-/// Closed-form square root in $\mathbb{F}_{2^{31}-1}$.
+/// Closed-form square root in GF(2³¹ − 1).
 ///
-/// Because $q = 2^{31}-1 \equiv 3 \pmod 4$, $(q+1)/4 = 2^{29}$, so
-/// $\sqrt{d} = d^{2^{29}} \pmod q$ — literally 29 squarings with zero extra multiplies.
+/// Because `q = 2³¹ − 1 ≡ 3 (mod 4)`, `(q + 1) / 4 = 2²⁹`, so
+/// `√d = d^(2²⁹) (mod q)` — literally 29 squarings with zero extra multiplies.
 /// Returns `None` if `d` is a quadratic non-residue.
 #[inline]
 pub const fn sqrt_mod(d: u32) -> Option<u32> {
@@ -116,7 +116,7 @@ pub const fn decode_signed(v: u32) -> i64 {
     }
 }
 
-/// Encodes a signed delta into $\mathbb{F}_{2^{31}-1}$.
+/// Encodes a signed delta into GF(2³¹ − 1).
 #[inline(always)]
 pub const fn encode_signed(v: i64) -> u32 {
     let q = Q31 as u64;
@@ -128,7 +128,7 @@ pub const fn encode_signed(v: i64) -> u32 {
     }
 }
 
-/// A 16-byte bucket storing four Newton power sums `[S0, S1, S2, S3]` in $\mathbb{F}_{2^{31}-1}$.
+/// A 16-byte bucket storing four Newton power sums `[S0, S1, S2, S3]` in GF(2³¹ − 1).
 ///
 /// Fits inside one single 128-bit SIMD register (`uint32x4_t` on ARM64 NEON, `__m128i` on x86_64 SSE2).
 #[repr(C, align(16))]
@@ -180,7 +180,7 @@ impl Bucket31 {
         self.s[3] = add_lazy(self.s[3], vals[3]);
     }
 
-    /// Merges another bucket into `self` modulo $Q_{31}$ using a branchless SIMD lazy fold.
+    /// Merges another bucket into `self` modulo `Q31` using a branchless SIMD lazy fold.
     #[inline(always)]
     pub fn merge_from(&mut self, other: &Self) {
         // For every `x <= Q31 + 1`, `(x & Q31) + (x >> 31) <= Q31`, preserving `self.s[i] <= Q31 + 1`.
@@ -385,7 +385,7 @@ unsafe fn merge_and_zero_slice_sse2(dst: &mut [Bucket31], src: &mut [Bucket31]) 
     }
 }
 
-/// Computes `[1, id, id^2, id^3]` in $\mathbb{F}_{2^{31}-1}$ for `clone()` (`+1`).
+/// Computes `[1, id, id^2, id^3]` in GF(2³¹ − 1) for `clone()` (`+1`).
 #[inline(always)]
 pub fn clone_powers(id: u32) -> [u32; 4] {
     let p2 = mul_lazy(id, id);
@@ -393,7 +393,7 @@ pub fn clone_powers(id: u32) -> [u32; 4] {
     [1, id, p2, p3]
 }
 
-/// Computes `[-1, -id, -id^2, -id^3]` in $\mathbb{F}_{2^{31}-1}$ for `drop()` (`-1`).
+/// Computes `[-1, -id, -id^2, -id^3]` in GF(2³¹ − 1) for `drop()` (`-1`).
 #[inline(always)]
 pub fn drop_powers(id: u32) -> [u32; 4] {
     let p2 = mul_lazy(id, id);
@@ -401,7 +401,7 @@ pub fn drop_powers(id: u32) -> [u32; 4] {
     [Q31 - 1, Q31 - id, Q31 - p2, Q31 - p3]
 }
 
-/// Computes `delta * [1, id, id^2, id^3]` in $\mathbb{F}_{2^{31}-1}$ for an arbitrary signed delta.
+/// Computes `delta * [1, id, id^2, id^3]` in GF(2³¹ − 1) for an arbitrary signed delta.
 #[inline(always)]
 pub fn signed_delta_powers(id: u32, delta: i64) -> [u32; 4] {
     let d = encode_signed(delta);
@@ -508,7 +508,7 @@ where
 }
 
 /// Peels a bipartite 2-hash Degree-2 Berlekamp–Massey table up to the random-graph 3-core
-/// threshold ($1.675 B$ simultaneous survivors).
+/// threshold (`1.675·B` simultaneous survivors).
 ///
 /// Returns `Ok(Vec<(id, delta)>)` if every bucket peels cleanly to zero, or `Err(remaining_buckets)`
 /// if a non-empty 3-core remains.
@@ -610,7 +610,7 @@ where
     }
 }
 
-/// Exact full-column-rank $\mathbb{F}_{2^{31}-1}$ Gaussian elimination solver for rare
+/// Exact full-column-rank GF(2³¹ − 1) Gaussian elimination solver for rare
 /// sub-threshold parallel triple edges (e.g. 3 IDs sharing the exact same `(h1, h2)` bucket pair)
 /// or tiny `K_{3,3}` 3-cores left over after Degree-2 peeling.
 ///

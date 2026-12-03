@@ -1,6 +1,6 @@
 # `spectral-arc`
 
-Zero-atomic, constant-L1-space concurrent reference-counted smart pointers via Mersenne $\mathbb{F}_{2^{31}-1}$ Degree-2 Berlekamp–Massey peeling and wait-free owned atomic loads.
+Zero-atomic, constant-L1-space concurrent reference-counted smart pointers via Mersenne GF(2³¹ − 1) Degree-2 Berlekamp–Massey peeling and wait-free owned atomic loads.
 
 [![CI & Formal Verification](https://github.com/simke9445/spectral-arc/actions/workflows/ci.yml/badge.svg)](https://github.com/simke9445/spectral-arc/actions/workflows/ci.yml)
 [![Dependencies: 0](https://img.shields.io/badge/dependencies-0-3fdd8c)](#)
@@ -54,10 +54,10 @@ let _ = settle_full();
 
 Conventional `std::sync::Arc<T>` and `arc_swap::ArcSwap::load_full()` bounce an atomic reference-count cache line across cores on every `clone()` / `drop()`. Deferred hash-map refcounting removes the hot-path atomic RMW, but under high-cardinality streaming (e.g., 256K+ distinct zero-copy frames per epoch), per-thread hash tables grow to tens of megabytes and cause 100+ ms settle pauses.
 
-`spectral-arc` replaces per-thread hash tables with a **16-byte single-register SIMD Mersenne $\mathbb{F}_{2^{31}-1}$ Invertible Bloom Sketch** (`uint32x4_t` on ARM64 NEON, `__m128i` SSE2 + 256-bit `__m256i` AVX2 merge-and-zero on `x86_64`, portable scalar fallback):
+`spectral-arc` replaces per-thread hash tables with a **16-byte single-register SIMD Mersenne GF(2³¹ − 1) Invertible Bloom Sketch** (`uint32x4_t` on ARM64 NEON, `__m128i` SSE2 + 256-bit `__m256i` AVX2 merge-and-zero on `x86_64`, portable scalar fallback):
 
-- **Algebraic Cross-Core Annihilation**: if Core A clones object `id` (`+[1, id, id^2, id^3]`) and Core B drops it (`-[1, id, id^2, id^3]`) in the same epoch, their vectors sum to `0` in $\mathbb{F}_{2^{31}-1}$ before decoding begins.
-- **Degree-2 Berlekamp–Massey Hankel Peeling + Cold Exact Gaussian Fallback**: even when two distinct survivors collide in a bucket with opposite signs (`d1 + d2 = 0`, `S0 = 0`), the Hankel determinant $H_2 = S_0 S_2 - S_1^2 = -S_1^2 \neq 0$ decodes both roots in closed form via 29-squaring $\sqrt{D} = D^{2^{29}} \pmod{2^{31}-1}$ (~3,430 net survivors in 32 KB). Rare sub-threshold triple parallel edges or small $K_{3,3}$ 3-cores are resolved uniquely via cold-path full-column-rank $\mathbb{F}_{2^{31}-1}$ Gaussian elimination (`solve_residual_gauss`).
+- **Algebraic Cross-Core Annihilation**: if Core A clones object `id` (`+[1, id, id^2, id^3]`) and Core B drops it (`-[1, id, id^2, id^3]`) in the same epoch, their vectors sum to `0` in GF(2³¹ − 1) before decoding begins.
+- **Degree-2 Berlekamp–Massey Hankel Peeling + Cold Exact Gaussian Fallback**: even when two distinct survivors collide in a bucket with opposite signs (`d1 + d2 = 0`, `S0 = 0`), the Hankel determinant `H₂ = S₀·S₂ − S₁² = −S₁² ≠ 0` decodes both roots in closed form via 29-squaring `√D = D^(2²⁹) mod (2³¹ − 1)` (~3,430 net survivors in 32 KB). Rare sub-threshold triple parallel edges or small `K₃,₃` 3-cores are resolved uniquely via cold-path full-column-rank GF(2³¹ − 1) Gaussian elimination (`solve_residual_gauss`).
 - **Adaptive Coherent 60-Lane Linear-Counting Guard (`A2`)**: Bit 63 of `GLOBAL_EPOCH_WORD` switches threads into an exact Mode 2 fallback map (`FastDeltaMap31`) with zero extra hot-path loads, catching both asymmetric drop storms and symmetric disjoint churn (`+N` on set `A`, `-N` on disjoint set `B`) while remaining immune to hot-object multiplicity.
 
 ---
@@ -105,10 +105,10 @@ Charts and full benchmark harnesses live in the [GitHub repository](https://gith
 
 Documented in [`SPEC.md`](SPEC.md) and reproducible end-to-end via `./scripts/verify_all.sh`:
 
-1. **Lean 4 Algebraic Field Proofs** ([`spec/Field31Proofs.lean`](spec/Field31Proofs.lean)) — 10 kernel-checked theorems on $\mathbb{F}_{2^{31}-1}$ arithmetic, branchless SIMD folds, `INV2`, 29-squaring `sqrt_mod`, and Degree-2 Hankel invertibility.
+1. **Lean 4 Algebraic Field Proofs** ([`spec/Field31Proofs.lean`](spec/Field31Proofs.lean)) — 10 kernel-checked theorems on GF(2³¹ − 1) arithmetic, branchless SIMD folds, `INV2`, 29-squaring `sqrt_mod`, and Degree-2 Hankel invertibility.
 2. **Unbounded Lean 4 Protocol Proofs** ([`spec/spectral_epoch.qnt`](spec/spectral_epoch.qnt) + [`spec/SpectralEpochProofs.lean`](spec/SpectralEpochProofs.lean)) — proves `p1_no_uaf`, `p2_conservation`, `p3_epoch_window`, and `p2_handles_nonneg` for arbitrary finite thread sets and unbounded epochs via Quint + Veil 2.0 + Lean 4.
 3. **Lean 4 `HotTls` Bit-Exact & Forward-Simulation Refinement** ([`spec/HotTlsRefinement.lean`](spec/HotTlsRefinement.lean)) — 18 kernel-checked theorems transferring `P1` & `P2` from the concrete 3-mode `HotTls` implementation to the abstract protocol.
-4. **Kani Symbolic MIR Proofs** — 18 CBMC/CaDiCaL harnesses directly on Rust MIR over all $2^{64}$ / $2^{256}$ bit patterns.
+4. **Kani Symbolic MIR Proofs** — 18 CBMC/CaDiCaL harnesses directly on Rust MIR over all 2⁶⁴ / 2²⁵⁶ bit patterns.
 5. **Rust ↔ Lean 4 `SyncOracle.lean`** ([`spec/SyncOracle.lean`](spec/SyncOracle.lean)) — imports compiled `.olean` proofs directly to verify 18/18 constant lockstep, 3,779 differential vectors (including live SIMD `Bucket31::merge_from`), an 83-step live `HotTls` RAM trace across all 16 transitions, and 3 rejected mutations.
 6. **Veil 2.0 Explicit-State Model Check** — 369,733 reachable states (0 violations), 3 reachability observations, plus 16-state buggy-relay UAF reproduction.
 7. **Loom Exhaustive RC11 Models** ([`tests/loom_model.rs`](tests/loom_model.rs)) — Dekker `fence(SeqCst)`, 1-epoch quarantine, `load_owned()` vs `swap()`, and lock-free segment CAS + 3 `#[should_panic]` mutations.
