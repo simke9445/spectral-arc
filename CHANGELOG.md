@@ -5,6 +5,16 @@ All notable changes to `spectral-arc` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-12-03
+
+### Fixed
+- **macOS debug-build TLS alignment**: avoid over-aligning `thread_local!` `HotTls` to 64 bytes on Apple targets where Mach-O TLV only guarantees 16-byte alignment (`rust-lang/rust#110602`), eliminating a misaligned pointer dereference panic under `debug_assertions`.
+- **`crates.io` / `docs.rs` math formatting**: replaced raw `$...$` LaTeX in crate `README.md`, `Cargo.toml`, and `rustdoc` comments with clean Unicode.
+- **MSRV 1.85 dev-dependency isolation**: moved `loom` under `[target.'cfg(loom)'.dev-dependencies]` so `cargo test -p spectral-arc` requires zero external crates on MSRV 1.85.
+
+### Changed
+- Added AMD EPYC 9V74 (Zen 4, AVX2) Linux `x86_64` CI benchmark results to documentation.
+
 ## [0.1.0] - 2026-12-03
 
 ### Added
