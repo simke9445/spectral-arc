@@ -1,0 +1,57 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  publish:
+    name: Publish spectral-arc to crates.io & GitHub Releases
+    runs-on: ubuntu-latest
+    environment: crates-io
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Verify tag matches crates/spectral-arc/Cargo.toml version
+        run: |
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          PKG_VER="$(cargo metadata --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.name=="spectral-arc") | .version')"
+          echo "Tag version: $TAG_VER | Crate version: $PKG_VER"
+          if [ "$TAG_VER" != "$PKG_VER" ]; then
+            echo "ERROR: tag $GITHUB_REF_NAME does not match Cargo.toml version $PKG_VER"
+            exit 1
+          fi
+
+      - name: Run release tests & clippy before publishing
+        run: |
+          cargo test -p spectral-arc --release -- --test-threads=1
+          cargo clippy -p spectral-arc --all-targets -- -D warnings
+
+      - name: Authenticate with crates.io (OIDC Trusted Publishing)
+        id: auth
+        uses: rust-lang/crates-io-auth-action@v1
+
+      - name: Publish spectral-arc to crates.io
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: cargo publish -p spectral-arc
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${GITHUB_REF_NAME}" --title "${GITHUB_REF_NAME}" --generate-notes
